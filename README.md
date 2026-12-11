@@ -2,7 +2,7 @@
 
 **Pro Photography & Cinema Camera Engine for Android** (`com.mughaldev.pixizero`)
 
-<!-- VERSION_BADGE -->![Release](https://img.shields.io/badge/RELEASE-v1.0.0-ffffff?style=for-the-badge&labelColor=050505&color=1e1e22)<!-- /VERSION_BADGE -->
+<!-- VERSION_BADGE -->[![Release v1.0.1](https://img.shields.io/badge/RELEASE-v1.0.1-ffffff?style=for-the-badge&labelColor=050505&color=1e1e22)](https://github.com/mughaldev0/PixiLab/releases/tag/v1.0.1)<!-- /VERSION_BADGE -->
 ![OpenGL ES 3.0](https://img.shields.io/badge/OPENGL%20ES-3.0%20SINGLE--PASS-8e8e93?style=for-the-badge&labelColor=050505&color=121214)
 ![Presets & LUTs](https://img.shields.io/badge/LIBRARY-52%20PRESETS%20%7C%2024%203D%20LUTS-8e8e93?style=for-the-badge&labelColor=050505&color=121214)
 ![Kotlin](https://img.shields.io/badge/KOTLIN-JETPACK%20COMPOSE-8e8e93?style=for-the-badge&labelColor=050505&color=121214)
@@ -14,7 +14,7 @@
 
 ## Direct APK Download
 
-<!-- APK_LINK -->**[DOWNLOAD LATEST APK (AUTO-UPDATED ON NEXT MAIN PUSH)](../../releases/latest)**<!-- /APK_LINK -->
+<!-- APK_LINK -->**[DOWNLOAD pixi-zero-v1.0.1.apk (v1.0.1)](https://github.com/mughaldev0/PixiLab/releases/download/v1.0.1/pixi-zero-v1.0.1.apk)**<!-- /APK_LINK -->
 
 ---
 
