@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path
+        name="pixi_presets"
+        path="presets/" />
+    <cache-path
+        name="pixi_shared_presets"
+        path="shared_presets/" />
+</paths>

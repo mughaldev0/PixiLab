@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Pixi Zero</string>
+    <string name="brand_wordmark">PIXI ZERO</string>
+    <string name="permission_camera_title">OPTICAL ENGINE ACCESS</string>
+    <string name="permission_camera_rationale">PIXI ZERO requires camera access for the zero-lag OpenGL ES 3.0 viewfinder and microphone access for live cinema video audio.</string>
+    <string name="permission_grant_button">GRANT CAMERA ACCESS</string>
+    <string name="cd_grid_toggle">Toggle composition grid overlay</string>
+    <string name="cd_histogram_toggle">Toggle live RGB histogram</string>
+    <string name="cd_zebra_toggle">Toggle focus peaking and zebra stripes</string>
+    <string name="cd_settings_tab">Open system and AI settings</string>
+    <string name="cd_compare_hold">Hold to compare original sensor feed</string>
+    <string name="cd_shutter_photo">Capture photo</string>
+    <string name="cd_shutter_record">Start or stop video recording</string>
+    <string name="cd_last_media">Open last captured media preview</string>
+    <string name="cd_switch_lens">Switch camera lens</string>
+    <string name="cd_reset_cc">Reset all color correction layers</string>
+    <string name="cd_close_viewer">Close media viewer</string>
+    <string name="cd_delete_lut">Delete downloaded LUT</string>
+    <string name="cd_download_lut">Download LUT</string>
+    <string name="cd_refresh_catalog">Refresh GitHub LUT catalog</string>
+    <string name="cd_desqueeze_toggle">Cycle anamorphic de-squeeze factor</string>
+    <string name="cd_false_color_toggle">Toggle cinema false color IRE exposure map</string>
+    <string name="cd_ai_colorist_toggle">Open Gemini AI colorist drawer</string>
+    <string name="cd_horizon_toggle">Toggle 2-axis horizon level</string>
+    <string name="cd_collapse_dock_panel">Close bottom control panel</string>
+    <string name="cd_expand_dock_panel">Open bottom control panel</string>
+    <string name="cd_import_preset_pack">Import preset or preset pack file</string>
+    <string name="cd_preset_actions_menu">Open preset management menu</string>
+</resources>

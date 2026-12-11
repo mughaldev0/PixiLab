@@ -1,0 +1,6 @@
+{
+  "name": "Pixi Zero",
+  "description": "Zero-lag Pro Photography and Cinema Camera with OpenGL ES 3.0 real-time single-pass Color Correction stack, 3D .cube LUT engine, and Camera2 manual controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
