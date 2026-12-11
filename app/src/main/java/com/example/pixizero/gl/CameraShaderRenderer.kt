@@ -19,6 +19,11 @@ import androidx.camera.core.SurfaceOutput
 import androidx.camera.core.SurfaceProcessor
 import androidx.camera.core.SurfaceRequest
 import com.example.pixizero.state.HistogramData
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -48,7 +53,7 @@ class CameraShaderRenderer(
         private const val TAG = "CameraShaderRenderer"
         private const val EGL_RECORDABLE_ANDROID = 0x3142
         private const val HISTOGRAM_FBO_SIZE = 32
-        private const val HISTOGRAM_FRAME_STRIDE = 6
+        private const val HISTOGRAM_MIN_INTERVAL_NS = 83_333_333L // ~12 FPS cap
 
         private val FULLSCREEN_QUAD = floatArrayOf(
             // X, Y, U, V
@@ -67,12 +72,20 @@ class CameraShaderRenderer(
     private val glThread = HandlerThread("PixiZeroGLThread").apply { start() }
     private val glHandler = Handler(glThread.looper)
     val glExecutor: Executor = Executor { command -> glHandler.post(command) }
+    private val histogramScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val histogramBusy = AtomicBoolean(false)
+    private var lastHistogramTimeNs = 0L
 
     private val isReleased = AtomicBoolean(false)
     private val uniformSnapshot = AtomicReference(ShaderUniformSnapshot())
-    private val pendingLutUpload = AtomicReference<Lut3DData?>(null)
+    private val splitScreenXAxis = AtomicReference(floatArrayOf(1f, 0f, 0f))
+    private val screenYAxis = AtomicReference(floatArrayOf(0f, -1f, 1f))
+    private val loupeViewportScale = AtomicReference(floatArrayOf(1f, 1.333f))
+    // [enabled (0/1), screenX (0..1), screenY (0..1), radius, zoom]
+    private val loupeState = AtomicReference(floatArrayOf(0f, 0.5f, 0.5f, 0.21f, 2.5f))
+    private val pendingLutUploads = Array(3) { AtomicReference<Lut3DData?>(null) }
     private val pendingToneCurveUpload = AtomicReference<ToneCurveTextureData?>(null)
-    private val clearLutFlag = AtomicBoolean(false)
+    private val clearLutFlags = Array(3) { AtomicBoolean(false) }
 
     // EGL state (owned exclusively by glThread)
     private var eglDisplay: EGLDisplay = EGL14.EGL_NO_DISPLAY
@@ -86,15 +99,25 @@ class CameraShaderRenderer(
     private var quadBuffer: FloatBuffer? = null
     private var uTexMatrixLoc = -1
     private var uCameraTextureLoc = -1
-    private var uLutTextureLoc = -1
+    private var uLutTexLocs = intArrayOf(-1, -1, -1)
     private var uToneCurveTextureLoc = -1
     private var uBypassCCLoc = -1
     private var uIsPreviewSurfaceLoc = -1
-    private var uShowPeakingZebraLoc = -1
+    private var uShowFocusPeakingLoc = -1
+    private var uShowZebrasLoc = -1
     private var uShowFalseColorLoc = -1
+    private var uFrontSensorBoostLoc = -1
     private var uDesqueezeFactorLoc = -1
     private var uSplitWipeEnabledLoc = -1
     private var uSplitWipeXLoc = -1
+    private var uSplitScreenXAxisLoc = -1
+    private var uScreenYAxisLoc = -1
+    private var uLoupeEnabledLoc = -1
+    private var uLoupeCenterScreenLoc = -1
+    private var uLoupeCenterUvLoc = -1
+    private var uLoupeScaleLoc = -1
+    private var uLoupeRadiusLoc = -1
+    private var uLoupeZoomLoc = -1
     private var uLayerOrderLoc = -1
     private var uTimeLoc = -1
     private var uTexelSizeLoc = -1
@@ -103,6 +126,10 @@ class CameraShaderRenderer(
     private var uContrastLoc = -1
     private var uHighlightsLoc = -1
     private var uShadowsLoc = -1
+    private var uFadeLoc = -1
+    private var uClarityLoc = -1
+    private var uSharpnessLoc = -1
+    private var uNoiseReductionLoc = -1
     private var uToneCurveMixLoc = -1
     private var uColorMixLoc = -1
     private var uSaturationLoc = -1
@@ -113,9 +140,10 @@ class CameraShaderRenderer(
     private var uShadowSatLoc = -1
     private var uHighlightHueLoc = -1
     private var uHighlightSatLoc = -1
-    private var uHasLutLoc = -1
+    private var uLutActiveLoc = -1
     private var uLutSizeLoc = -1
-    private var uLutIntensityLoc = -1
+    private var uLutWeightLoc = -1
+    private var uLutBlendModeLoc = -1
     private var uOpticsMixLoc = -1
     private var uHalationThresholdLoc = -1
     private var uHalationIntensityLoc = -1
@@ -130,10 +158,12 @@ class CameraShaderRenderer(
     private var inputWidth = 1920
     private var inputHeight = 1080
 
-    // 3D LUT texture & 256x1 Tone Curve 1D LUT texture
-    private var lutTextureId = 0
+    // 3 simultaneous 3D LUT textures & 256x1 Tone Curve 1D LUT texture
+    private val lutTextureIds = IntArray(3)
     private var toneCurveTextureId = 0
-    private var activeLutSize = 0f
+    private val activeLutSizes = FloatArray(3)
+    private val effectiveLutActiveBuf = IntArray(3)
+    private val effectiveLutSizeBuf = FloatArray(3) { 2f }
 
     // Histogram 32x32 FBO
     private var histFboId = 0
@@ -176,10 +206,67 @@ class CameraShaderRenderer(
         uniformSnapshot.set(snapshot)
     }
 
-    /** Queues a 3D LUT texture upload onto the GL thread. */
+    /**
+     * Updates the affine projection `screenX = ax * u + ay * v + biasX` and
+     * `screenY = bx * u + by * v + biasY` mapping GL framebuffer UV `(u, v)` to normalized
+     * PreviewView screen coordinates `[0..1]`, ensuring Split-Screen Wipe and 2.5x Focus Loupe
+     * stay locked 1:1 with finger touch across all orientations, crops, and lenses.
+     */
+    fun updateScreenSpaceTransform(
+        ax: Float,
+        ay: Float,
+        biasX: Float,
+        bx: Float,
+        by: Float,
+        biasY: Float,
+        viewportWidth: Float,
+        viewportHeight: Float
+    ) {
+        if (ax.isFinite() && ay.isFinite() && biasX.isFinite()) {
+            splitScreenXAxis.set(floatArrayOf(ax, ay, biasX))
+        }
+        if (bx.isFinite() && by.isFinite() && biasY.isFinite()) {
+            screenYAxis.set(floatArrayOf(bx, by, biasY))
+        }
+        if (viewportWidth > 1f && viewportHeight > 1f) {
+            val minDim = minOf(viewportWidth, viewportHeight)
+            loupeViewportScale.set(floatArrayOf(viewportWidth / minDim, viewportHeight / minDim))
+        }
+    }
+
+    fun updateSplitScreenXAxis(ax: Float, ay: Float, bias: Float) {
+        if (ax.isFinite() && ay.isFinite() && bias.isFinite()) {
+            splitScreenXAxis.set(floatArrayOf(ax, ay, bias))
+        }
+    }
+
+    /**
+     * Lock-free toggle & touch position update for the single-pass GPU 2.5x Focus Loupe Magnifier.
+     */
+    fun updateLoupe(enabled: Boolean, screenX: Float, screenY: Float, zoom: Float = 2.5f) {
+        loupeState.set(
+            floatArrayOf(
+                if (enabled) 1f else 0f,
+                screenX.coerceIn(0.05f, 0.95f),
+                screenY.coerceIn(0.05f, 0.95f),
+                0.21f,
+                zoom.coerceIn(1.5f, 4.0f)
+            )
+        )
+    }
+
+    /** Queues a 3D LUT texture upload onto slot 0 (clears slots 1 & 2 for single-LUT mode). */
     fun uploadLut(lut: Lut3DData) {
-        clearLutFlag.set(false)
-        pendingLutUpload.set(lut)
+        uploadLutSlot(0, lut)
+        clearLutSlot(1)
+        clearLutSlot(2)
+    }
+
+    /** Queues a 3D LUT texture upload onto a specific hardware slot (`0..2`). */
+    fun uploadLutSlot(slotIndex: Int, lut: Lut3DData) {
+        if (slotIndex !in 0..2) return
+        clearLutFlags[slotIndex].set(false)
+        pendingLutUploads[slotIndex].set(lut)
     }
 
     /** Queues a baked 256x1 RGB Tone Curve 1D LUT texture upload onto the GL thread. */
@@ -187,10 +274,19 @@ class CameraShaderRenderer(
         pendingToneCurveUpload.set(curve)
     }
 
-    /** Clears active 3D LUT texture binding. */
+    /** Clears a specific 3D LUT slot (`0..2`). */
+    fun clearLutSlot(slotIndex: Int) {
+        if (slotIndex !in 0..2) return
+        pendingLutUploads[slotIndex].set(null)
+        clearLutFlags[slotIndex].set(true)
+    }
+
+    /** Clears all active 3D LUT texture bindings across slots 0..2. */
     fun clearLut() {
-        pendingLutUpload.set(null)
-        clearLutFlag.set(true)
+        for (i in 0..2) {
+            pendingLutUploads[i].set(null)
+            clearLutFlags[i].set(true)
+        }
     }
 
     /** Attaches a MediaCodec input [Surface] directly to the single-pass GPU render loop. */
@@ -244,7 +340,10 @@ class CameraShaderRenderer(
                 return@post
             }
             try {
-                makePbufferCurrent()
+                if (!makePbufferCurrent()) {
+                    onComplete(Result.failure(IllegalStateException("Unable to bind offscreen EGL context")))
+                    return@post
+                }
                 processPendingLutChanges()
 
                 val previewTarget = outputTargets.values.firstOrNull { it.isPreview }
@@ -301,7 +400,10 @@ class CameraShaderRenderer(
                 return@post
             }
             try {
-                makePbufferCurrent()
+                if (!makePbufferCurrent()) {
+                    onComplete(Result.failure(IllegalStateException("Unable to bind offscreen EGL context")))
+                    return@post
+                }
                 processPendingLutChanges()
 
                 val previewTarget = outputTargets.values.firstOrNull { it.isPreview }
@@ -343,6 +445,7 @@ class CameraShaderRenderer(
             ensureGlInitialized()
             makePbufferCurrent()
 
+            inputSurfaceTexture?.setOnFrameAvailableListener(null)
             inputSurface?.release()
             inputSurfaceTexture?.release()
 
@@ -396,10 +499,12 @@ class CameraShaderRenderer(
                 0
             )
             if (eglSurface == EGL14.EGL_NO_SURFACE) {
-                Log.e(TAG, "Failed to create EGLSurface for CameraX output target=${surfaceOutput.targets}")
+                val err = EGL14.eglGetError()
+                Log.e(TAG, "Failed to create EGLSurface for CameraX output target=${surfaceOutput.targets} (eglErr=0x${err.toString(16)})")
                 surfaceOutput.close()
                 return@post
             }
+            EGL14.eglGetError()
 
             // CameraEffect.PREVIEW == 1; VIDEO_CAPTURE == 2
             val isPreview = (surfaceOutput.targets and 1) != 0
@@ -414,6 +519,7 @@ class CameraShaderRenderer(
 
     fun release() {
         if (!isReleased.compareAndSet(false, true)) return
+        histogramScope.cancel()
         glHandler.post {
             detachDirectEncoderInternal()
             outputTargets.values.forEach { target ->
@@ -434,7 +540,9 @@ class CameraShaderRenderer(
                 makePbufferCurrent()
                 if (histFboId != 0) GLES30.glDeleteFramebuffers(1, intArrayOf(histFboId), 0)
                 if (histTexId != 0) GLES30.glDeleteTextures(1, intArrayOf(histTexId), 0)
-                if (lutTextureId != 0) GLES30.glDeleteTextures(1, intArrayOf(lutTextureId), 0)
+                for (i in 0..2) {
+                    if (lutTextureIds[i] != 0) GLES30.glDeleteTextures(1, intArrayOf(lutTextureIds[i]), 0)
+                }
                 if (toneCurveTextureId != 0) GLES30.glDeleteTextures(1, intArrayOf(toneCurveTextureId), 0)
                 if (fallbackLutTextureId != 0) GLES30.glDeleteTextures(1, intArrayOf(fallbackLutTextureId), 0)
                 if (oesTextureId != 0) GLES30.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
@@ -515,10 +623,12 @@ class CameraShaderRenderer(
                 viewportHeight = h
             )
 
-            if (timestampNs > 0L) {
+            if (!target.isPreview && timestampNs > 0L) {
                 EGLExt.eglPresentationTimeANDROID(eglDisplay, target.eglSurface, timestampNs)
             }
-            EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)
+            if (!EGL14.eglSwapBuffers(eglDisplay, target.eglSurface)) {
+                EGL14.eglGetError()
+            }
         }
 
         // Render to optional direct MediaCodec encoder target (fallback when CameraX EncoderProfiles unavailable)
@@ -545,15 +655,22 @@ class CameraShaderRenderer(
                     directEnc.eglSurface,
                     if (timestampNs > 0L) timestampNs else System.nanoTime()
                 )
-                EGL14.eglSwapBuffers(eglDisplay, directEnc.eglSurface)
+                if (!EGL14.eglSwapBuffers(eglDisplay, directEnc.eglSurface)) {
+                    EGL14.eglGetError()
+                }
             }
         }
 
         val passDurationMs = (System.nanoTime() - passStartNs) / 1_000_000f
 
-        // Compute GPU-downsampled 32x32 RGB Histogram every N frames
+        // Compute GPU-downsampled 32x32 RGB Histogram throttled to ~12 FPS only when HUD is visible
         frameCounter++
-        if (frameCounter % HISTOGRAM_FRAME_STRIDE == 0) {
+        val histNowNs = System.nanoTime()
+        if (snapshot.computeHistogram &&
+            !histogramBusy.get() &&
+            (histNowNs - lastHistogramTimeNs) >= HISTOGRAM_MIN_INTERVAL_NS
+        ) {
+            lastHistogramTimeNs = histNowNs
             computeGpuHistogram(snapshot, timeSec)
         }
 
@@ -582,11 +699,44 @@ class CameraShaderRenderer(
         GLES30.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
         GLES30.glUniform1i(uBypassCCLoc, if (uniforms.bypassCC) 1 else 0)
         GLES30.glUniform1i(uIsPreviewSurfaceLoc, if (isPreviewSurface) 1 else 0)
-        GLES30.glUniform1i(uShowPeakingZebraLoc, if (uniforms.showPeakingZebra) 1 else 0)
+        GLES30.glUniform1i(uShowFocusPeakingLoc, if (uniforms.showFocusPeaking) 1 else 0)
+        GLES30.glUniform1i(uShowZebrasLoc, if (uniforms.showExposureZebras) 1 else 0)
         GLES30.glUniform1i(uShowFalseColorLoc, if (uniforms.showFalseColor) 1 else 0)
+        GLES30.glUniform1f(uFrontSensorBoostLoc, uniforms.frontSensorBoost)
         GLES30.glUniform1f(uDesqueezeFactorLoc, uniforms.desqueezeFactor)
         GLES30.glUniform1i(uSplitWipeEnabledLoc, if (uniforms.splitWipeEnabled) 1 else 0)
         GLES30.glUniform1f(uSplitWipeXLoc, uniforms.splitWipeX)
+        val splitAxis = splitScreenXAxis.get()
+        val yAxis = screenYAxis.get()
+        GLES30.glUniform3f(uSplitScreenXAxisLoc, splitAxis[0], splitAxis[1], splitAxis[2])
+        GLES30.glUniform3f(uScreenYAxisLoc, yAxis[0], yAxis[1], yAxis[2])
+
+        // 2.5x GPU Focus Loupe Magnifier (Preview-only, exact inverse affine projection into GL UV)
+        val loupe = loupeState.get()
+        val loupeOn = isPreviewSurface && loupe[0] > 0.5f
+        GLES30.glUniform1i(uLoupeEnabledLoc, if (loupeOn) 1 else 0)
+        if (loupeOn) {
+            val sx = loupe[1]
+            val sy = loupe[2]
+            val dx = sx - splitAxis[2]
+            val dy = sy - yAxis[2]
+            val det = splitAxis[0] * yAxis[1] - splitAxis[1] * yAxis[0]
+            val centerU: Float
+            val centerV: Float
+            if (kotlin.math.abs(det) > 0.0001f) {
+                centerU = ((yAxis[1] * dx - splitAxis[1] * dy) / det).coerceIn(0f, 1f)
+                centerV = ((-yAxis[0] * dx + splitAxis[0] * dy) / det).coerceIn(0f, 1f)
+            } else {
+                centerU = sx
+                centerV = 1f - sy
+            }
+            val scale = loupeViewportScale.get()
+            GLES30.glUniform2f(uLoupeCenterScreenLoc, sx, sy)
+            GLES30.glUniform2f(uLoupeCenterUvLoc, centerU, centerV)
+            GLES30.glUniform2f(uLoupeScaleLoc, scale[0], scale[1])
+            GLES30.glUniform1f(uLoupeRadiusLoc, loupe[3])
+            GLES30.glUniform1f(uLoupeZoomLoc, loupe[4])
+        }
         GLES30.glUniform1iv(uLayerOrderLoc, 5, uniforms.layerOrder, 0)
         GLES30.glUniform1f(uTimeLoc, timeSec)
         GLES30.glUniform2f(
@@ -601,6 +751,10 @@ class CameraShaderRenderer(
         GLES30.glUniform1f(uContrastLoc, uniforms.contrast)
         GLES30.glUniform1f(uHighlightsLoc, uniforms.highlights)
         GLES30.glUniform1f(uShadowsLoc, uniforms.shadows)
+        GLES30.glUniform1f(uFadeLoc, uniforms.fade)
+        GLES30.glUniform1f(uClarityLoc, uniforms.clarity)
+        GLES30.glUniform1f(uSharpnessLoc, uniforms.sharpness)
+        GLES30.glUniform1f(uNoiseReductionLoc, uniforms.noiseReduction)
 
         // 5-Point RGB Tone Curve
         GLES30.glUniform1f(uToneCurveMixLoc, uniforms.toneCurveMix)
@@ -616,11 +770,19 @@ class CameraShaderRenderer(
         GLES30.glUniform1f(uHighlightHueLoc, uniforms.highlightHue)
         GLES30.glUniform1f(uHighlightSatLoc, uniforms.highlightSat)
 
-        // 3D LUT
-        val useLut = uniforms.lutEnabled && lutTextureId != 0 && activeLutSize >= 2f
-        GLES30.glUniform1i(uHasLutLoc, if (useLut) 1 else 0)
-        GLES30.glUniform1f(uLutSizeLoc, activeLutSize.coerceAtLeast(2f))
-        GLES30.glUniform1f(uLutIntensityLoc, uniforms.lutIntensity)
+        // Multi-Slot 3D LUTs (slots 0, 1, 2)
+        for (slot in 0..2) {
+            val slotReady = uniforms.lutSlotActive[slot] == 1 &&
+                lutTextureIds[slot] != 0 &&
+                activeLutSizes[slot] >= 2f &&
+                uniforms.lutSlotWeight[slot] > 0.001f
+            effectiveLutActiveBuf[slot] = if (slotReady) 1 else 0
+            effectiveLutSizeBuf[slot] = activeLutSizes[slot].coerceAtLeast(2f)
+        }
+        GLES30.glUniform1iv(uLutActiveLoc, 3, effectiveLutActiveBuf, 0)
+        GLES30.glUniform1fv(uLutSizeLoc, 3, effectiveLutSizeBuf, 0)
+        GLES30.glUniform1fv(uLutWeightLoc, 3, uniforms.lutSlotWeight, 0)
+        GLES30.glUniform1iv(uLutBlendModeLoc, 3, uniforms.lutSlotBlendMode, 0)
 
         // Cinema Optics
         GLES30.glUniform1f(uOpticsMixLoc, uniforms.opticsMix)
@@ -635,15 +797,34 @@ class CameraShaderRenderer(
         GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
         GLES30.glUniform1i(uCameraTextureLoc, 0)
 
-        // Texture Unit 1: 3D LUT Texture (always bound to a valid 3D texture to satisfy strict GLES3 drivers)
+        // Texture Unit 1: 3D LUT Slot 0
         GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, if (useLut) lutTextureId else fallbackLutTextureId)
-        GLES30.glUniform1i(uLutTextureLoc, 1)
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_3D,
+            if (effectiveLutActiveBuf[0] == 1) lutTextureIds[0] else fallbackLutTextureId
+        )
+        GLES30.glUniform1i(uLutTexLocs[0], 1)
 
         // Texture Unit 2: 256x1 RGB Tone Curve 1D LUT Texture
         GLES30.glActiveTexture(GLES30.GL_TEXTURE2)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, toneCurveTextureId)
         GLES30.glUniform1i(uToneCurveTextureLoc, 2)
+
+        // Texture Unit 3: 3D LUT Slot 1
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE3)
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_3D,
+            if (effectiveLutActiveBuf[1] == 1) lutTextureIds[1] else fallbackLutTextureId
+        )
+        GLES30.glUniform1i(uLutTexLocs[1], 3)
+
+        // Texture Unit 4: 3D LUT Slot 2
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE4)
+        GLES30.glBindTexture(
+            GLES30.GL_TEXTURE_3D,
+            if (effectiveLutActiveBuf[2] == 1) lutTextureIds[2] else fallbackLutTextureId
+        )
+        GLES30.glUniform1i(uLutTexLocs[2], 4)
 
         val vb = quadBuffer ?: return
         vb.position(0)
@@ -685,40 +866,52 @@ class CameraShaderRenderer(
         )
         GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0)
 
-        val bins = 32
-        val rBins = FloatArray(bins)
-        val gBins = FloatArray(bins)
-        val bBins = FloatArray(bins)
-        val lBins = FloatArray(bins)
-
+        // Copy 4KB RGBA bytes and run binning off the GL thread so preview stays locked at 60 FPS
+        val byteCount = HISTOGRAM_FBO_SIZE * HISTOGRAM_FBO_SIZE * 4
+        val pixelCopy = ByteArray(byteCount)
         histPixelBuffer.position(0)
-        val totalPixels = HISTOGRAM_FBO_SIZE * HISTOGRAM_FBO_SIZE
-        for (i in 0 until totalPixels) {
-            val r = histPixelBuffer.get().toInt() and 0xFF
-            val g = histPixelBuffer.get().toInt() and 0xFF
-            val b = histPixelBuffer.get().toInt() and 0xFF
-            histPixelBuffer.get() // alpha
-            val l = (0.2126f * r + 0.7152f * g + 0.0722f * b).toInt().coerceIn(0, 255)
-            rBins[r shr 3] += 1f
-            gBins[g shr 3] += 1f
-            bBins[b shr 3] += 1f
-            lBins[l shr 3] += 1f
-        }
+        histPixelBuffer.get(pixelCopy)
 
-        var maxVal = 1f
-        for (i in 0 until bins) {
-            if (rBins[i] > maxVal) maxVal = rBins[i]
-            if (gBins[i] > maxVal) maxVal = gBins[i]
-            if (bBins[i] > maxVal) maxVal = bBins[i]
-            if (lBins[i] > maxVal) maxVal = lBins[i]
+        if (!histogramBusy.compareAndSet(false, true)) return
+        histogramScope.launch {
+            try {
+                val bins = 32
+                val rBins = FloatArray(bins)
+                val gBins = FloatArray(bins)
+                val bBins = FloatArray(bins)
+                val lBins = FloatArray(bins)
+
+                var idx = 0
+                while (idx < byteCount) {
+                    val r = pixelCopy[idx].toInt() and 0xFF
+                    val g = pixelCopy[idx + 1].toInt() and 0xFF
+                    val b = pixelCopy[idx + 2].toInt() and 0xFF
+                    idx += 4
+                    val l = (0.2126f * r + 0.7152f * g + 0.0722f * b).toInt().coerceIn(0, 255)
+                    rBins[r shr 3] += 1f
+                    gBins[g shr 3] += 1f
+                    bBins[b shr 3] += 1f
+                    lBins[l shr 3] += 1f
+                }
+
+                var maxVal = 1f
+                for (i in 0 until bins) {
+                    if (rBins[i] > maxVal) maxVal = rBins[i]
+                    if (gBins[i] > maxVal) maxVal = gBins[i]
+                    if (bBins[i] > maxVal) maxVal = bBins[i]
+                    if (lBins[i] > maxVal) maxVal = lBins[i]
+                }
+                for (i in 0 until bins) {
+                    rBins[i] /= maxVal
+                    gBins[i] /= maxVal
+                    bBins[i] /= maxVal
+                    lBins[i] /= maxVal
+                }
+                onHistogramUpdate(HistogramData(rBins, gBins, bBins, lBins))
+            } finally {
+                histogramBusy.set(false)
+            }
         }
-        for (i in 0 until bins) {
-            rBins[i] /= maxVal
-            gBins[i] /= maxVal
-            bBins[i] /= maxVal
-            lBins[i] /= maxVal
-        }
-        onHistogramUpdate(HistogramData(rBins, gBins, bBins, lBins))
     }
 
     private fun renderToBitmap(
@@ -800,40 +993,41 @@ class CameraShaderRenderer(
             GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0)
         }
 
-        if (clearLutFlag.getAndSet(false)) {
-            activeLutSize = 0f
-            return
-        }
-        val lut = pendingLutUpload.getAndSet(null) ?: return
-        if (lutTextureId == 0) {
-            val ids = IntArray(1)
-            GLES30.glGenTextures(1, ids, 0)
-            lutTextureId = ids[0]
-        }
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTextureId)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
+        for (slot in 0..2) {
+            if (clearLutFlags[slot].getAndSet(false)) {
+                activeLutSizes[slot] = 0f
+            }
+            val lut = pendingLutUploads[slot].getAndSet(null) ?: continue
+            if (lutTextureIds[slot] == 0) {
+                val ids = IntArray(1)
+                GLES30.glGenTextures(1, ids, 0)
+                lutTextureIds[slot] = ids[0]
+            }
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, lutTextureIds[slot])
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_3D, GLES30.GL_TEXTURE_WRAP_R, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 1)
 
-        val buf = lut.rgbaBuffer.duplicate()
-        buf.position(0)
-        GLES30.glTexImage3D(
-            GLES30.GL_TEXTURE_3D,
-            0,
-            GLES30.GL_RGBA8,
-            lut.size,
-            lut.size,
-            lut.size,
-            0,
-            GLES30.GL_RGBA,
-            GLES30.GL_UNSIGNED_BYTE,
-            buf
-        )
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
-        activeLutSize = lut.size.toFloat()
+            val buf = lut.rgbaBuffer.duplicate()
+            buf.position(0)
+            GLES30.glTexImage3D(
+                GLES30.GL_TEXTURE_3D,
+                0,
+                GLES30.GL_RGBA8,
+                lut.size,
+                lut.size,
+                lut.size,
+                0,
+                GLES30.GL_RGBA,
+                GLES30.GL_UNSIGNED_BYTE,
+                buf
+            )
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_3D, 0)
+            activeLutSizes[slot] = lut.size.toFloat()
+        }
     }
 
     private fun ensureGlInitialized() {
@@ -1001,28 +1195,39 @@ class CameraShaderRenderer(
             return true
         }
         val ok = EGL14.eglMakeCurrent(eglDisplay, surface, surface, eglContext)
-        if (ok) {
-            EGL14.eglGetError()
-        }
+        // Always drain any non-fatal emulator driver error state after context binding
+        EGL14.eglGetError()
         return ok
     }
 
-    private fun makePbufferCurrent() {
-        makeSurfaceCurrent(pbufferSurface)
+    private fun makePbufferCurrent(): Boolean {
+        return makeSurfaceCurrent(pbufferSurface)
     }
 
     private fun resolveUniformLocations() {
         uTexMatrixLoc = GLES30.glGetUniformLocation(programId, "uTexMatrix")
         uCameraTextureLoc = GLES30.glGetUniformLocation(programId, "uCameraTexture")
-        uLutTextureLoc = GLES30.glGetUniformLocation(programId, "uLutTexture")
+        uLutTexLocs[0] = GLES30.glGetUniformLocation(programId, "uLutTex0")
+        uLutTexLocs[1] = GLES30.glGetUniformLocation(programId, "uLutTex1")
+        uLutTexLocs[2] = GLES30.glGetUniformLocation(programId, "uLutTex2")
         uToneCurveTextureLoc = GLES30.glGetUniformLocation(programId, "uToneCurveTexture")
         uBypassCCLoc = GLES30.glGetUniformLocation(programId, "uBypassCC")
         uIsPreviewSurfaceLoc = GLES30.glGetUniformLocation(programId, "uIsPreviewSurface")
-        uShowPeakingZebraLoc = GLES30.glGetUniformLocation(programId, "uShowPeakingZebra")
+        uShowFocusPeakingLoc = GLES30.glGetUniformLocation(programId, "uShowFocusPeaking")
+        uShowZebrasLoc = GLES30.glGetUniformLocation(programId, "uShowZebras")
         uShowFalseColorLoc = GLES30.glGetUniformLocation(programId, "uShowFalseColor")
+        uFrontSensorBoostLoc = GLES30.glGetUniformLocation(programId, "uFrontSensorBoost")
         uDesqueezeFactorLoc = GLES30.glGetUniformLocation(programId, "uDesqueezeFactor")
         uSplitWipeEnabledLoc = GLES30.glGetUniformLocation(programId, "uSplitWipeEnabled")
         uSplitWipeXLoc = GLES30.glGetUniformLocation(programId, "uSplitWipeX")
+        uSplitScreenXAxisLoc = GLES30.glGetUniformLocation(programId, "uSplitScreenXAxis")
+        uScreenYAxisLoc = GLES30.glGetUniformLocation(programId, "uScreenYAxis")
+        uLoupeEnabledLoc = GLES30.glGetUniformLocation(programId, "uLoupeEnabled")
+        uLoupeCenterScreenLoc = GLES30.glGetUniformLocation(programId, "uLoupeCenterScreen")
+        uLoupeCenterUvLoc = GLES30.glGetUniformLocation(programId, "uLoupeCenterUv")
+        uLoupeScaleLoc = GLES30.glGetUniformLocation(programId, "uLoupeScale")
+        uLoupeRadiusLoc = GLES30.glGetUniformLocation(programId, "uLoupeRadius")
+        uLoupeZoomLoc = GLES30.glGetUniformLocation(programId, "uLoupeZoom")
         uLayerOrderLoc = GLES30.glGetUniformLocation(programId, "uLayerOrder")
         uTimeLoc = GLES30.glGetUniformLocation(programId, "uTime")
         uTexelSizeLoc = GLES30.glGetUniformLocation(programId, "uTexelSize")
@@ -1032,6 +1237,10 @@ class CameraShaderRenderer(
         uContrastLoc = GLES30.glGetUniformLocation(programId, "uContrast")
         uHighlightsLoc = GLES30.glGetUniformLocation(programId, "uHighlights")
         uShadowsLoc = GLES30.glGetUniformLocation(programId, "uShadows")
+        uFadeLoc = GLES30.glGetUniformLocation(programId, "uFade")
+        uClarityLoc = GLES30.glGetUniformLocation(programId, "uClarity")
+        uSharpnessLoc = GLES30.glGetUniformLocation(programId, "uSharpness")
+        uNoiseReductionLoc = GLES30.glGetUniformLocation(programId, "uNoiseReduction")
 
         uToneCurveMixLoc = GLES30.glGetUniformLocation(programId, "uToneCurveMix")
 
@@ -1045,9 +1254,10 @@ class CameraShaderRenderer(
         uHighlightHueLoc = GLES30.glGetUniformLocation(programId, "uHighlightHue")
         uHighlightSatLoc = GLES30.glGetUniformLocation(programId, "uHighlightSat")
 
-        uHasLutLoc = GLES30.glGetUniformLocation(programId, "uHasLut")
+        uLutActiveLoc = GLES30.glGetUniformLocation(programId, "uLutActive")
         uLutSizeLoc = GLES30.glGetUniformLocation(programId, "uLutSize")
-        uLutIntensityLoc = GLES30.glGetUniformLocation(programId, "uLutIntensity")
+        uLutWeightLoc = GLES30.glGetUniformLocation(programId, "uLutWeight")
+        uLutBlendModeLoc = GLES30.glGetUniformLocation(programId, "uLutBlendMode")
 
         uOpticsMixLoc = GLES30.glGetUniformLocation(programId, "uOpticsMix")
         uHalationThresholdLoc = GLES30.glGetUniformLocation(programId, "uHalationThreshold")

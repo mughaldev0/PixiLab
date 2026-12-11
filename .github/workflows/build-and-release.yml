@@ -1,0 +1,227 @@
+name: Build, Release APK & Deploy Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pixi-zero-release-pages"
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build Debug APK & Publish Release
+    runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ steps.meta.outputs.version_tag }}
+      apk_name: ${{ steps.meta.outputs.apk_name }}
+      download_url: ${{ steps.meta.outputs.download_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Prepare Gradle wrapper & debug signing keystore
+        run: |
+          chmod +x ./gradlew
+          if [ -f "./debug.keystore.base64" ] && [ ! -f "./debug.keystore" ]; then
+            base64 -d ./debug.keystore.base64 > ./debug.keystore
+          elif [ ! -f "./debug.keystore" ]; then
+            keytool -genkey -v \
+              -keystore ./debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Resolve dynamic version & release metadata
+        id: meta
+        run: |
+          VERSION_TAG="v1.0.${{ github.run_number }}"
+          APK_NAME="pixi-zero-${VERSION_TAG}.apk"
+          REPO="${{ github.repository }}"
+          DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${VERSION_TAG}/${APK_NAME}"
+
+          echo "version_tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          echo "download_url=${DOWNLOAD_URL}" >> "$GITHUB_OUTPUT"
+          echo "repo=${REPO}" >> "$GITHUB_OUTPUT"
+
+      - name: Compile PIXI ZERO APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Package versioned APK & SHA-256 checksum
+        run: |
+          mkdir -p dist
+          SOURCE_APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$SOURCE_APK" ]; then
+            SOURCE_APK="$(find app/build/outputs/apk/debug -maxdepth 2 -name '*.apk' | head -n 1)"
+          fi
+          if [ -z "$SOURCE_APK" ] || [ ! -f "$SOURCE_APK" ]; then
+            echo "ERROR: Compiled debug APK not found." >&2
+            exit 1
+          fi
+          TARGET_APK="dist/${{ steps.meta.outputs.apk_name }}"
+          cp "$SOURCE_APK" "$TARGET_APK"
+          (cd dist && sha256sum "${{ steps.meta.outputs.apk_name }}" > "${{ steps.meta.outputs.apk_name }}.sha256")
+          ls -lh dist/
+
+      - name: Generate release changelog & install notes
+        run: |
+          LAST_TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+          if [ -n "$LAST_TAG" ]; then
+            CHANGELOG="$(git log "${LAST_TAG}..HEAD" --pretty=format:'- %s (`%h`)' --no-merges | grep -v '\[skip ci\]' || true)"
+          else
+            CHANGELOG="$(git log -n 15 --pretty=format:'- %s (`%h`)' --no-merges | grep -v '\[skip ci\]' || true)"
+          fi
+          if [ -z "$CHANGELOG" ]; then
+            CHANGELOG="- Automated PIXI ZERO build from \`${GITHUB_SHA:0:7}\`"
+          fi
+
+          SHA256_VAL="$(awk '{print $1}' "dist/${{ steps.meta.outputs.apk_name }}.sha256")"
+          SIZE_MB="$(du -h "dist/${{ steps.meta.outputs.apk_name }}" | awk '{print $1}')"
+
+          cat <<EOF > dist/release-notes.md
+          ## PIXI ZERO ${{ steps.meta.outputs.version_tag }}
+
+          **Package:** \`com.mughaldev.pixizero\`
+          **Artifact:** \`${{ steps.meta.outputs.apk_name }}\` (${SIZE_MB})
+          **SHA-256:** \`${SHA256_VAL}\`
+
+          ### Highlights
+          - Single-pass OpenGL ES 3.0 uber-shader with live GPU \`2.5x\` Focus Loupe & Focus Peaking
+          - 52 curated offline presets across 6 photographic categories + 24 built-in 3D LUTs + local \`.cube\` import
+          - Multi-Preset Layer Compositor with blend modes, inner-property toggles, and one-tap stack baking
+          - Ergonomic 4-edge monochrome HUD, right-edge EV swipe, focal-length snap pills (\`0.6x\`–\`5x\`), Recent & Starred bar, and full \`.pixi.json\` backup/restore
+          - BYOK Gemini 2.5 Flash AI Colorist routed through \`CameraCommandBus\`
+
+          ### Changes in this Build
+          ${CHANGELOG}
+
+          ### One-Line Mobile / CLI Install (\`gh\`)
+          \`\`\`bash
+          gh release download ${{ steps.meta.outputs.version_tag }} -R ${{ github.repository }} --pattern '*.apk'
+          \`\`\`
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.version_tag }}
+          name: "PIXI ZERO ${{ steps.meta.outputs.version_tag }}"
+          body_path: dist/release-notes.md
+          files: |
+            dist/${{ steps.meta.outputs.apk_name }}
+            dist/${{ steps.meta.outputs.apk_name }}.sha256
+          make_latest: true
+
+      - name: Update README.md version badge & direct APK link
+        env:
+          VERSION_TAG: ${{ steps.meta.outputs.version_tag }}
+          APK_NAME: ${{ steps.meta.outputs.apk_name }}
+          DOWNLOAD_URL: ${{ steps.meta.outputs.download_url }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          readme_path = pathlib.Path("README.md")
+          if not readme_path.exists():
+              raise SystemExit("README.md not found")
+
+          text = readme_path.read_text(encoding="utf-8")
+          version = os.environ["VERSION_TAG"]
+          apk_name = os.environ["APK_NAME"]
+          download_url = os.environ["DOWNLOAD_URL"]
+          repo = os.environ["REPO"]
+
+          badge_url = f"https://img.shields.io/badge/RELEASE-{version}-ffffff?style=for-the-badge&labelColor=050505&color=1e1e22"
+          new_badge = f"<!-- VERSION_BADGE -->[![Release {version}]({badge_url})](https://github.com/{repo}/releases/tag/{version})<!-- /VERSION_BADGE -->"
+          new_apk_link = (
+              f"<!-- APK_LINK -->"
+              f"**[DOWNLOAD {apk_name} ({version})]({download_url})**"
+              f"<!-- /APK_LINK -->"
+          )
+
+          text = re.sub(
+              r"<!-- VERSION_BADGE -->.*?<!-- /VERSION_BADGE -->",
+              new_badge,
+              text,
+              flags=re.DOTALL,
+          )
+          text = re.sub(
+              r"<!-- APK_LINK -->.*?<!-- /APK_LINK -->",
+              new_apk_link,
+              text,
+              flags=re.DOTALL,
+          )
+
+          readme_path.write_text(text, encoding="utf-8")
+          PY
+
+      - name: Commit updated README.md to main [skip ci]
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): update README download links for ${{ steps.meta.outputs.version_tag }} [skip ci]"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          else
+            echo "README.md already up to date."
+          fi
+
+  deploy-pages:
+    name: Deploy Monochrome GitHub Pages Site
+    runs-on: ubuntu-latest
+    needs: build-and-release
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload /docs artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

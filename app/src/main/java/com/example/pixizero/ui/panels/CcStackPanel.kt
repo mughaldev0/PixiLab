@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,8 +20,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -47,15 +50,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.example.pixizero.state.CCLayer
 import com.example.pixizero.state.CCLayerType
 import com.example.pixizero.state.CCParamKeys
 import com.example.pixizero.state.CameraCommandBus
 import com.example.pixizero.state.CameraState
 import com.example.pixizero.state.PixiPreset
+import com.example.pixizero.state.QuickCcMacro
 import com.example.pixizero.state.ToneCurveChannel
 import com.example.ui.theme.PixiBorderHairline
 import com.example.ui.theme.PixiBorderStrong
@@ -133,37 +140,182 @@ fun CcStackPanel(
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
-        // Reorderable 5-Layer Vertical Stack
-        LazyColumn(
+        // Quick CC Macros + 14-Step Undo Strip (1-Tap Grade Views)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .height(26.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (state.canUndoCC) PixiPureWhite else PixiObsidianElevated)
+                    .border(
+                        1.dp,
+                        if (state.canUndoCC) PixiPureWhite else PixiBorderHairline,
+                        RoundedCornerShape(3.dp)
+                    )
+                    .testTag("cc_stack_undo_button")
+                    .clickable(enabled = state.canUndoCC) { commandBus.undoLastCC() }
+                    .padding(horizontal = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = "Undo last CC edit",
+                    tint = if (state.canUndoCC) PixiPitchBlack else PixiMutedDim,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "UNDO",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.canUndoCC) PixiPitchBlack else PixiMutedDim
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                QuickCcMacro.entries.forEach { macro ->
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(PixiPitchBlack)
+                            .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
+                            .testTag("cc_macro_${macro.name.lowercase()}")
+                            .clickable { commandBus.applyQuickCcMacro(macro) }
+                            .padding(horizontal = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = macro.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PixiPureWhite,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(5.dp))
+
+        // Reset Layers Bar (preserves active LUT, pushes to 14-step Undo)
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .height(28.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(PixiPitchBlack)
+                .border(1.dp, PixiBorderStrong, RoundedCornerShape(3.dp))
+                .testTag("cc_clear_all_layers_button")
+                .clickable { commandBus.clearCCLayersOnly() }
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            itemsIndexed(state.ccLayers, key = { _, layer -> layer.id }) { index, layer ->
-                val isExpanded = expandedLayerId == layer.id
-                val isSolo = state.soloLayerId == layer.id
-                val isMutedByOtherSolo = state.soloLayerId != null && !isSolo
+            Text(
+                text = "Reset Layers",
+                style = MaterialTheme.typography.labelSmall,
+                color = PixiPureWhite
+            )
+            Text(
+                text = "Neutral",
+                style = MaterialTheme.typography.labelSmall,
+                color = PixiSecondarySilver
+            )
+        }
 
-                CCLayerCard(
-                    orderIndex = index,
-                    totalCount = state.ccLayers.size,
-                    layer = layer,
-                    activeLutName = state.activeLutName,
-                    isExpanded = isExpanded,
-                    isSolo = isSolo,
-                    isMutedBySolo = isMutedByOtherSolo,
-                    onToggleExpand = { expandedLayerId = if (isExpanded) null else layer.id },
-                    onToggleEnabled = { commandBus.toggleCCLayer(layer.id, !layer.enabled) },
-                    onToggleSolo = { commandBus.soloCCLayer(layer.id) },
-                    onMoveUp = { if (index > 0) commandBus.reorderCCLayers(index, index - 1) },
-                    onMoveDown = { if (index < state.ccLayers.lastIndex) commandBus.reorderCCLayers(index, index + 1) },
-                    onOpacityChange = { commandBus.setCCLayerOpacity(layer.id, it) },
-                    onParamChange = { key, value -> commandBus.updateCCLayerParam(layer.id, key, value) },
-                    onResetCurveChannel = { ch -> commandBus.resetToneCurveChannel(ch) }
-                )
+        Spacer(modifier = Modifier.height(5.dp))
+
+        // Clean empty state if all CC layers are muted/disabled, otherwise Reorderable Stack
+        val hasEnabledLayer = state.ccLayers.any { it.enabled }
+        if (state.ccLayers.isEmpty() || !hasEnabledLayer) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(PixiPitchBlack)
+                    .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "No active layers",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = PixiSecondarySilver
+                    )
+                    Box(
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(PixiPureWhite)
+                            .testTag("cc_add_layer_button")
+                            .clickable {
+                                val firstId = state.ccLayers.firstOrNull()?.id
+                                if (firstId != null) {
+                                    commandBus.toggleCCLayer(firstId, true)
+                                    expandedLayerId = firstId
+                                } else {
+                                    commandBus.clearCCLayersOnly()
+                                }
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "+ Add Layer",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PixiPitchBlack
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                itemsIndexed(state.ccLayers, key = { _, layer -> layer.id }) { index, layer ->
+                    val isExpanded = expandedLayerId == layer.id
+                    val isSolo = state.soloLayerId == layer.id
+                    val isMutedByOtherSolo = state.soloLayerId != null && !isSolo
+
+                    CCLayerCard(
+                        orderIndex = index,
+                        totalCount = state.ccLayers.size,
+                        layer = layer,
+                        activeLutName = state.activeLutName,
+                        hapticsEnabled = state.hapticsEnabled,
+                        isExpanded = isExpanded,
+                        isSolo = isSolo,
+                        isMutedBySolo = isMutedByOtherSolo,
+                        onToggleExpand = { expandedLayerId = if (isExpanded) null else layer.id },
+                        onToggleEnabled = { commandBus.toggleCCLayer(layer.id, !layer.enabled) },
+                        onToggleSolo = { commandBus.soloCCLayer(layer.id) },
+                        onMoveUp = { if (index > 0) commandBus.reorderCCLayers(index, index - 1) },
+                        onMoveDown = { if (index < state.ccLayers.lastIndex) commandBus.reorderCCLayers(index, index + 1) },
+                        onOpacityChange = { commandBus.setCCLayerOpacity(layer.id, it) },
+                        onParamChange = { key, value -> commandBus.updateCCLayerParam(layer.id, key, value) },
+                        onResetCurveChannel = { ch -> commandBus.resetToneCurveChannel(ch) }
+                    )
+                }
             }
         }
     }
@@ -241,6 +393,7 @@ private fun CCLayerCard(
     totalCount: Int,
     layer: CCLayer,
     activeLutName: String?,
+    hapticsEnabled: Boolean,
     isExpanded: Boolean,
     isSolo: Boolean,
     isMutedBySolo: Boolean,
@@ -279,30 +432,17 @@ private fun CCLayerCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .background(PixiObsidianElevated)
-                        .border(1.dp, PixiBorderHairline, RoundedCornerShape(2.dp))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "0${orderIndex + 1}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = PixiSecondarySilver
-                    )
-                }
-                Spacer(modifier = Modifier.width(7.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = layer.name.uppercase(),
+                        text = layer.name,
                         style = MaterialTheme.typography.labelMedium,
                         color = if (activeVisual) PixiPureWhite else PixiMutedDim,
                         maxLines = 1
                     )
                     val subtitle = if (layer.type == CCLayerType.LUT_3D) {
-                        activeLutName ?: "NO .CUBE BOUND"
+                        activeLutName ?: "No 3D LUT"
                     } else {
-                        "MIX ${(layer.opacity * 100).toInt()}%"
+                        "Mix ${(layer.opacity * 100).toInt()}%"
                     }
                     Text(
                         text = subtitle,
@@ -394,6 +534,7 @@ private fun CCLayerCard(
                     defaultValue = 1.0f,
                     range = 0f..1f,
                     valueText = "${(layer.opacity * 100).toInt()}%",
+                    hapticsEnabled = hapticsEnabled,
                     onValueChange = onOpacityChange
                 )
 
@@ -405,6 +546,7 @@ private fun CCLayerCard(
                             defaultValue = 0f,
                             range = -2f..2f,
                             valueText = String.format("%+.2f EV", layer.param(CCParamKeys.EXPOSURE, 0f)),
+                            hapticsEnabled = hapticsEnabled,
                             onValueChange = { onParamChange(CCParamKeys.EXPOSURE, it) }
                         )
                         MachinedTickSlider(
@@ -413,6 +555,7 @@ private fun CCLayerCard(
                             defaultValue = 0f,
                             range = -1f..1f,
                             valueText = String.format("%+.0f", layer.param(CCParamKeys.CONTRAST, 0f) * 100f),
+                            hapticsEnabled = hapticsEnabled,
                             onValueChange = { onParamChange(CCParamKeys.CONTRAST, it) }
                         )
                         MachinedTickSlider(
@@ -421,6 +564,7 @@ private fun CCLayerCard(
                             defaultValue = 0f,
                             range = -1f..1f,
                             valueText = String.format("%+.0f", layer.param(CCParamKeys.HIGHLIGHTS, 0f) * 100f),
+                            hapticsEnabled = hapticsEnabled,
                             onValueChange = { onParamChange(CCParamKeys.HIGHLIGHTS, it) }
                         )
                         MachinedTickSlider(
@@ -429,7 +573,44 @@ private fun CCLayerCard(
                             defaultValue = 0f,
                             range = -1f..1f,
                             valueText = String.format("%+.0f", layer.param(CCParamKeys.SHADOWS, 0f) * 100f),
+                            hapticsEnabled = hapticsEnabled,
                             onValueChange = { onParamChange(CCParamKeys.SHADOWS, it) }
+                        )
+                        MachinedTickSlider(
+                            label = "FADE (BLACK LIFT)",
+                            value = layer.param(CCParamKeys.FADE, 0f),
+                            defaultValue = 0f,
+                            range = 0f..1f,
+                            valueText = "${(layer.param(CCParamKeys.FADE, 0f) * 100f).toInt()}%",
+                            hapticsEnabled = hapticsEnabled,
+                            onValueChange = { onParamChange(CCParamKeys.FADE, it) }
+                        )
+                        MachinedTickSlider(
+                            label = "CLARITY (MICRO-CONTRAST)",
+                            value = layer.param(CCParamKeys.CLARITY, 0f),
+                            defaultValue = 0f,
+                            range = -1f..1f,
+                            valueText = String.format("%+.0f", layer.param(CCParamKeys.CLARITY, 0f) * 100f),
+                            hapticsEnabled = hapticsEnabled,
+                            onValueChange = { onParamChange(CCParamKeys.CLARITY, it) }
+                        )
+                        MachinedTickSlider(
+                            label = "SHARPNESS",
+                            value = layer.param(CCParamKeys.SHARPNESS, 0f),
+                            defaultValue = 0f,
+                            range = 0f..1f,
+                            valueText = "${(layer.param(CCParamKeys.SHARPNESS, 0f) * 100f).toInt()}%",
+                            hapticsEnabled = hapticsEnabled,
+                            onValueChange = { onParamChange(CCParamKeys.SHARPNESS, it) }
+                        )
+                        MachinedTickSlider(
+                            label = "NOISE REDUCTION",
+                            value = layer.param(CCParamKeys.NOISE_REDUCTION, 0f),
+                            defaultValue = 0f,
+                            range = 0f..1f,
+                            valueText = "${(layer.param(CCParamKeys.NOISE_REDUCTION, 0f) * 100f).toInt()}%",
+                            hapticsEnabled = hapticsEnabled,
+                            onValueChange = { onParamChange(CCParamKeys.NOISE_REDUCTION, it) }
                         )
                     }
 
@@ -599,17 +780,20 @@ private fun SmallMachinedIconButton(
  * Supports immediate 120Hz touch dragging and double-tap to reset to defaultValue.
  */
 @Composable
-private fun MachinedTickSlider(
+internal fun MachinedTickSlider(
     label: String,
     value: Float,
     defaultValue: Float,
     range: ClosedFloatingPointRange<Float>,
     valueText: String,
+    hapticsEnabled: Boolean = true,
     onValueChange: (Float) -> Unit
 ) {
     val span = (range.endInclusive - range.start).coerceAtLeast(0.0001f)
     val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
     val defaultFraction = ((defaultValue - range.start) / span).coerceIn(0f, 1f)
+    val haptic = LocalHapticFeedback.current
+    var lastDetent by remember { mutableStateOf((fraction * 20f).roundToInt()) }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -635,19 +819,28 @@ private fun MachinedTickSlider(
                 .clip(RoundedCornerShape(2.dp))
                 .background(PixiObsidianElevated)
                 .border(1.dp, PixiBorderHairline, RoundedCornerShape(2.dp))
-                .pointerInput(range) {
+                .pointerInput(range, hapticsEnabled) {
                     detectTapGestures(
-                        onDoubleTap = { onValueChange(defaultValue) },
+                        onDoubleTap = {
+                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onValueChange(defaultValue)
+                        },
                         onTap = { pos ->
                             val f = (pos.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onValueChange(range.start + f * span)
                         }
                     )
                 }
-                .pointerInput(range) {
+                .pointerInput(range, hapticsEnabled) {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
                         val f = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val detent = (f * 20f).roundToInt()
+                        if (detent != lastDetent) {
+                            lastDetent = detent
+                            if (hapticsEnabled) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
                         onValueChange(range.start + f * span)
                     }
                 }
@@ -817,7 +1010,7 @@ private fun ImportPresetDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = preset.name.uppercase(),
+                                    text = preset.name.replace(Regex("^\\d{2}\\.\\s*"), ""),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = PixiPureWhite
                                 )

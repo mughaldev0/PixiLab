@@ -1,21 +1,25 @@
 package com.example.pixizero
 
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaActionSound
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.pixizero.ai.GeminiColoristAgent
 import com.example.pixizero.camera.HorizonSensorTracker
-import android.content.Intent
 import com.example.pixizero.data.FactoryPresets
 import com.example.pixizero.data.LutRepository
 import com.example.pixizero.data.PresetRepository
 import com.example.pixizero.data.QrPresetManager
 import com.example.pixizero.data.SecureKeyRepository
+import com.example.pixizero.data.SettingsPreferences
 import com.example.pixizero.gl.CameraShaderRenderer
 import com.example.pixizero.gl.CubeLutParser
+import com.example.pixizero.gl.Lut3DData
+import com.example.pixizero.gl.PresetStackCompositor
 import com.example.pixizero.gl.ShaderUniformSnapshot
 import com.example.pixizero.gl.ToneCurveBaker
 import com.example.pixizero.state.AiActionLogEntry
@@ -25,15 +29,22 @@ import com.example.pixizero.state.CameraState
 import com.example.pixizero.state.CameraStateController
 import com.example.pixizero.state.CapturedMedia
 import com.example.pixizero.state.DockTab
+import com.example.pixizero.state.DriveMode
+import com.example.pixizero.state.ExposureMeteringMode
+import com.example.pixizero.state.FlashTorchMode
 import com.example.pixizero.state.HistogramData
 import com.example.pixizero.state.HorizonState
 import com.example.pixizero.state.LutItem
+import com.example.pixizero.state.LutSlotBinding
 import com.example.pixizero.state.OpticsState
 import com.example.pixizero.state.PixiPreset
 import com.example.pixizero.state.PresetCategory
 import com.example.pixizero.state.PresetFilterCategory
 import com.example.pixizero.state.RegisteredAiTool
+import com.example.pixizero.state.SelfTimerOption
+import com.example.pixizero.state.VolumeKeyAction
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -59,6 +70,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val lutRepository = LutRepository(application)
     private val presetRepository = PresetRepository(application)
     private val secureKeyRepository = SecureKeyRepository(application)
+    private val settingsPreferences = SettingsPreferences(application)
     private val horizonTracker = HorizonSensorTracker(application)
     private val aiColoristAgent = GeminiColoristAgent()
 
@@ -67,6 +79,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val horizon: StateFlow<HorizonState> = horizonTracker.horizon
 
     private val _opticsHardwareCallback = MutableStateFlow<((OpticsState) -> Unit)?>(null)
+    private val _meteringModeCallback = MutableStateFlow<((ExposureMeteringMode) -> Unit)?>(null)
+    private val _flashTorchCallback = MutableStateFlow<((FlashTorchMode) -> Unit)?>(null)
+    private val _aeAfLockCallback = MutableStateFlow<((Boolean) -> Unit)?>(null)
+    private var selfTimerJob: Job? = null
+    private val shutterSound: MediaActionSound? = runCatching {
+        MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) }
+    }.getOrNull()
 
     val renderer: CameraShaderRenderer = CameraShaderRenderer(
         onTelemetryUpdate = { fps, passMs ->
@@ -91,6 +110,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         onToneCurveChanged = { curveLayer ->
             bakeAndUploadCurve(curveLayer)
         },
+        onMergedToneCurveChanged = { bakedCurve ->
+            renderer.uploadToneCurve(bakedCurve)
+        },
+        onLutBindingsChanged = { bindings ->
+            syncMultiLutSlotsAsync(bindings)
+        },
         onOpticsChanged = { optics ->
             _opticsHardwareCallback.value?.invoke(optics)
             controller.updateInternalState { s ->
@@ -100,6 +125,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             }
+        },
+        onMeteringModeChanged = { mode ->
+            _meteringModeCallback.value?.invoke(mode)
+            autoClearStatusBanner()
+        },
+        onFlashTorchChanged = { mode ->
+            _flashTorchCallback.value?.invoke(mode)
+            autoClearStatusBanner()
+        },
+        onAeAfLockChanged = { locked ->
+            _aeAfLockCallback.value?.invoke(locked)
+            autoClearStatusBanner()
         },
         onLoadLutFile = { path, lutId, _ ->
             loadLutFileAsync(path, lutId)
@@ -115,6 +152,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 presetRepository.saveMemorySlot(slotData)
             }
             autoClearStatusBanner()
+        },
+        onPersistSettings = { nextState ->
+            settingsPreferences.saveFrom(nextState)
         }
     )
 
@@ -123,8 +163,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val registeredAiTools: List<RegisteredAiTool> = controller.registeredAiTools
 
     private var remoteCatalogCache: List<LutItem> = emptyList()
+    private val lutDataCache = java.util.concurrent.ConcurrentHashMap<String, Lut3DData>()
+    private val boundSlotLutKeys = arrayOfNulls<String>(3)
 
     init {
+        controller.updateInternalState { settingsPreferences.loadInto(it) }
         refreshLocalVaultAndPresets()
         refreshApiKeyStatus()
         renderer.updateUniforms(ShaderUniformSnapshot.fromCameraState(state.value))
@@ -136,6 +179,124 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun attachHardwareOpticsApplier(applier: (OpticsState) -> Unit) {
         _opticsHardwareCallback.value = applier
+    }
+
+    fun attachMeteringModeApplier(applier: (ExposureMeteringMode) -> Unit) {
+        _meteringModeCallback.value = applier
+    }
+
+    fun attachFlashTorchApplier(applier: (FlashTorchMode) -> Unit) {
+        _flashTorchCallback.value = applier
+    }
+
+    fun attachAeAfLockApplier(applier: (Boolean) -> Unit) {
+        _aeAfLockCallback.value = applier
+    }
+
+    fun playShutterSoundIfEnabled() {
+        if (state.value.shutterSoundEnabled) {
+            runCatching { shutterSound?.play(MediaActionSound.SHUTTER_CLICK) }
+        }
+    }
+
+    fun triggerShutterFlash() {
+        controller.updateInternalState { it.copy(shutterFlashToken = System.currentTimeMillis()) }
+    }
+
+    fun handleVolumeKey(direction: Int, onTriggerShutter: () -> Unit) {
+        val current = state.value
+        when (current.volumeKeyAction) {
+            VolumeKeyAction.SHUTTER -> onTriggerShutter()
+            VolumeKeyAction.ZOOM -> {
+                val nextZoom = (current.optics.zoomRatio + direction * 0.25f).coerceIn(0.6f, 8.0f)
+                commandBus.setZoomRatio(nextZoom)
+                postStatusMessage(String.format(Locale.US, "ZOOM %.2f×", nextZoom))
+            }
+            VolumeKeyAction.EV_BIAS -> {
+                val nextEv = (current.optics.exposureEv + direction * 0.3f).coerceIn(-3.0f, 3.0f)
+                commandBus.setExposure(nextEv)
+                postStatusMessage(String.format(Locale.US, "EXPOSURE %+.1f EV", nextEv))
+            }
+            VolumeKeyAction.PRESET_CYCLE -> {
+                commandBus.cyclePreset(direction)
+                autoClearStatusBanner()
+            }
+        }
+    }
+
+    fun captureWithDriveMode(executeSingleCapture: suspend () -> Unit) {
+        if (selfTimerJob?.isActive == true) {
+            cancelSelfTimer()
+            return
+        }
+        val timer = state.value.selfTimer
+        val driveMode = state.value.driveMode
+
+        selfTimerJob = viewModelScope.launch {
+            try {
+                if (timer != SelfTimerOption.OFF) {
+                    for (sec in timer.seconds downTo 1) {
+                        controller.updateInternalState { it.copy(timerCountdownRemaining = sec) }
+                        delay(1000L)
+                    }
+                    controller.updateInternalState { it.copy(timerCountdownRemaining = null) }
+                }
+
+                when (driveMode) {
+                    DriveMode.SINGLE -> {
+                        playShutterSoundIfEnabled()
+                        triggerShutterFlash()
+                        executeSingleCapture()
+                    }
+                    DriveMode.BURST_3 -> {
+                        for (shot in 1..3) {
+                            controller.updateInternalState { it.copy(statusBanner = "BURST $shot / 3") }
+                            playShutterSoundIfEnabled()
+                            triggerShutterFlash()
+                            executeSingleCapture()
+                            if (shot < 3) delay(160L)
+                        }
+                        postStatusMessage("BURST 3× SAVED")
+                    }
+                    DriveMode.AEB_3 -> {
+                        val originalEv = state.value.optics.exposureEv
+                        val offsets = listOf(-1.0f, 0.0f, 1.0f)
+                        try {
+                            offsets.forEachIndexed { idx, offset ->
+                                val targetEv = (originalEv + offset).coerceIn(-3.0f, 3.0f)
+                                commandBus.setExposure(targetEv)
+                                controller.updateInternalState {
+                                    it.copy(
+                                        statusBanner = String.format(
+                                            Locale.US,
+                                            "AEB %d/3 (%+.1f EV)",
+                                            idx + 1,
+                                            targetEv
+                                        )
+                                    )
+                                }
+                                delay(260L)
+                                playShutterSoundIfEnabled()
+                                triggerShutterFlash()
+                                executeSingleCapture()
+                            }
+                        } finally {
+                            commandBus.setExposure(originalEv)
+                        }
+                        postStatusMessage("AEB ±1EV BRACKET SAVED")
+                    }
+                }
+            } finally {
+                controller.updateInternalState { it.copy(timerCountdownRemaining = null) }
+            }
+        }
+    }
+
+    fun cancelSelfTimer() {
+        selfTimerJob?.cancel()
+        selfTimerJob = null
+        controller.updateInternalState { it.copy(timerCountdownRemaining = null, statusBanner = "TIMER CANCELLED") }
+        autoClearStatusBanner()
     }
 
     fun onSensorTelemetry(iso: Int, shutterNs: Long) {
@@ -270,6 +431,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun importLocalCubeFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val result = lutRepository.importLocalCubeFromUri(uri)
+            result.onSuccess { imported ->
+                rebuildMergedLutList()
+                val path = imported.localPath
+                if (path != null) {
+                    commandBus.applyLutFromFile(path, imported.id, imported.name)
+                }
+                postStatusMessage("IMPORTED .CUBE: ${imported.name}")
+            }.onFailure { err ->
+                postStatusMessage("LUT import failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
     fun saveCurrentAsPreset(
         presetName: String,
         category: PresetCategory = PresetCategory.CUSTOM,
@@ -309,6 +486,49 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             autoClearStatusBanner()
         }
         return preset
+    }
+
+    /**
+     * Flattens the entire active Multi-Preset Layer Stack into a single unified `.pixi.json` preset
+     * complete with auto-generated recipe summary badge, saved into `MY PRESETS`.
+     */
+    fun bakeCurrentPresetStack(
+        newPresetName: String,
+        category: PresetCategory = PresetCategory.CUSTOM,
+        lockWhiteBalance: Boolean = false,
+        lockExposureEv: Boolean = false
+    ): PixiPreset? {
+        val current = state.value
+        val stack = current.presetStack
+        if (stack.isEmpty()) {
+            return saveCurrentAsPreset(newPresetName, category, lockWhiteBalance, lockExposureEv)
+        }
+        val mixCount = current.savedPresets.count { !it.isFactory }
+        val resolvedName = newPresetName.trim().ifBlank { "Mixed Look ${mixCount + 1}" }
+        val baked = PresetStackCompositor.bakeToUnifiedPreset(
+            stack = stack,
+            soloInstanceId = current.soloPresetLayerId,
+            newName = resolvedName,
+            category = category,
+            optics = current.optics,
+            lockWhiteBalance = lockWhiteBalance,
+            lockExposureEv = lockExposureEv
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            presetRepository.savePreset(baked)
+            val all = presetRepository.loadAllPresets()
+            withContext(Dispatchers.Main) {
+                controller.updateInternalState {
+                    it.copy(
+                        savedPresets = all,
+                        showPresetStackDrawer = false
+                    )
+                }
+                commandBus.applyFullPreset(baked)
+                postStatusMessage("BAKED PRESET: ${baked.name.uppercase()}")
+            }
+        }
+        return baked
     }
 
     fun overwriteUserPresetWithCurrent(target: PixiPreset) {
@@ -409,6 +629,72 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateLoupe(enabled: Boolean, normX: Float, normY: Float) {
+        renderer.updateLoupe(enabled, normX, normY)
+        commandBus.setLoupeState(enabled, normX, normY)
+    }
+
+    fun exportAllCustomPresets() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = presetRepository.createShareableAllPresetsPackUri(state.value.savedPresets)
+            result.onSuccess { (uri, fileName) ->
+                withContext(Dispatchers.Main) {
+                    val app = getApplication<Application>()
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "PIXI ZERO Custom Presets Pack")
+                        putExtra(Intent.EXTRA_TITLE, fileName)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(shareIntent, "Export Custom Presets Pack").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { app.startActivity(chooser) }
+                        .onSuccess { postStatusMessage("Exporting custom preset pack") }
+                        .onFailure { err -> postStatusMessage("Share error: ${err.localizedMessage}") }
+                }
+            }.onFailure { err ->
+                postStatusMessage(err.localizedMessage ?: "No custom presets to export")
+            }
+        }
+    }
+
+    /**
+     * Exports a complete portable backup (.pixi.json) containing all custom presets,
+     * baked multi-layer mixes, C1/C2/C3 memory slots, and starred favorites.
+     */
+    fun exportFullBackup() {
+        val current = state.value
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = presetRepository.createShareableFullBackupUri(
+                presets = current.savedPresets,
+                memorySlots = current.memorySlots,
+                favoritePresetIds = current.favoritePresetIds
+            )
+            result.onSuccess { (uri, fileName) ->
+                withContext(Dispatchers.Main) {
+                    val app = getApplication<Application>()
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, "PIXI ZERO Full Backup")
+                        putExtra(Intent.EXTRA_TITLE, fileName)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(shareIntent, "Export Full Backup").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    runCatching { app.startActivity(chooser) }
+                        .onSuccess { postStatusMessage("Exporting full backup (.pixi.json)") }
+                        .onFailure { err -> postStatusMessage("Share error: ${err.localizedMessage}") }
+                }
+            }.onFailure { err ->
+                postStatusMessage("Backup export failed: ${err.localizedMessage}")
+            }
+        }
+    }
+
     fun exportCurrentPresetToUri(uri: Uri, presetName: String) {
         val preset = saveCurrentAsPreset(presetName)
         viewModelScope.launch(Dispatchers.IO) {
@@ -418,7 +704,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     out.write(jsonText.toByteArray(Charsets.UTF_8))
                 }
             }.onSuccess {
-                postStatusMessage("EXPORTED ${preset.name.uppercase()}.PIXI.JSON")
+                postStatusMessage("Exported ${preset.name}.pixi.json")
             }.onFailure { err ->
                 postStatusMessage("Export error: ${err.localizedMessage}")
             }
@@ -426,7 +712,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Imports either a single `.pixi.json` file or a multi-preset community `.json` pack.
+     * Imports a Full Backup (custom presets + baked mixes + C1/C2/C3 memory slots + favorites),
+     * a multi-preset community pack, or a single `.pixi.json` preset file.
      */
     fun importPresetFromUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -434,27 +721,34 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val raw = getApplication<Application>().contentResolver.openInputStream(uri)
                     ?.bufferedReader()
                     ?.use { it.readText() }
-                    ?: error("Unable to read preset file")
-                val imported = presetRepository.decodePresetsFromJson(raw).getOrThrow()
-                imported.forEach { presetRepository.savePreset(it) }
+                    ?: error("Unable to read preset or backup file")
+                val payload = presetRepository.decodeFullBackupOrPresets(raw).getOrThrow()
+                payload.presets.forEach { presetRepository.savePreset(it) }
+                payload.memorySlots.forEach { presetRepository.saveMemorySlot(it) }
                 val all = presetRepository.loadAllPresets()
+                val restoredSlots = presetRepository.loadAllMemorySlots()
                 withContext(Dispatchers.Main) {
-                    controller.updateInternalState {
-                        it.copy(
+                    controller.updateInternalState { s ->
+                        val mergedFavs = s.favoritePresetIds + payload.favoritePresetIds
+                        val updated = s.copy(
                             savedPresets = all,
-                            selectedPresetFilter = PresetFilterCategory.MY_PRESETS
+                            memorySlots = restoredSlots,
+                            favoritePresetIds = mergedFavs,
+                            selectedPresetFilter = if (payload.presets.isNotEmpty()) PresetFilterCategory.MY_PRESETS else s.selectedPresetFilter
                         )
+                        settingsPreferences.saveFrom(updated)
+                        updated
                     }
-                    commandBus.applyFullPreset(imported.first())
-                    val banner = if (imported.size == 1) {
-                        "IMPORTED: ${imported.first().name.uppercase()}"
-                    } else {
-                        "IMPORTED PACK: ${imported.size} PRESETS ADDED"
+                    payload.presets.firstOrNull()?.let { commandBus.applyFullPreset(it) }
+                    val banner = when {
+                        payload.isFullBackup -> "Restored ${payload.presets.size} presets & ${payload.memorySlots.size} memory slots"
+                        payload.presets.size == 1 -> "Imported ${payload.presets.first().name}"
+                        else -> "Imported ${payload.presets.size} presets"
                     }
                     postStatusMessage(banner)
                 }
             }.onFailure { err ->
-                postStatusMessage("Invalid preset JSON: ${err.localizedMessage}")
+                postStatusMessage("Invalid preset or backup JSON: ${err.localizedMessage}")
             }
         }
     }
@@ -516,8 +810,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     apiKey = apiKey,
                     userPrompt = trimmed,
                     viewfinderBitmap = bitmap,
-                    currentState = state.value,
-                    commandBus = commandBus
+                    stateProvider = { state.value },
+                    commandBus = commandBus,
+                    onBakePresetStack = { name, cat ->
+                        bakeCurrentPresetStack(newPresetName = name, category = cat)
+                    }
                 )
                 handleAiExecutionResult(result)
             } finally {
@@ -530,8 +827,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (state.value.aiBusy) return
         val apiKey = secureKeyRepository.getGeminiApiKey()
         if (apiKey.isNullOrBlank()) {
-            appendAiError("NO BYOK KEY — Configure Gemini API Key in SYSTEM tab.")
-            postStatusMessage("SET GEMINI BYOK KEY IN SYSTEM TAB")
+            appendAiError("NO BYOK KEY — Configure Gemini API Key in Settings.")
+            postStatusMessage("SET GEMINI BYOK KEY IN SETTINGS")
             return
         }
 
@@ -548,8 +845,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     apiKey = apiKey,
                     referenceBitmap = decoded,
                     optionalDirection = optionalDirection,
-                    currentState = state.value,
-                    commandBus = commandBus
+                    stateProvider = { state.value },
+                    commandBus = commandBus,
+                    onBakePresetStack = { name, cat ->
+                        bakeCurrentPresetStack(newPresetName = name, category = cat)
+                    }
                 )
                 handleAiExecutionResult(result)
             } finally {
@@ -759,8 +1059,21 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadLutFileAsync(path: String, lutId: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            val cacheKey = "file:$path"
+            val cached = lutDataCache[cacheKey]
+            if (cached != null) {
+                boundSlotLutKeys[0] = cacheKey
+                boundSlotLutKeys[1] = null
+                boundSlotLutKeys[2] = null
+                renderer.uploadLut(cached)
+                return@launch
+            }
             val result = CubeLutParser.parseFile(File(path), lutId)
             result.onSuccess { lutData ->
+                lutDataCache[cacheKey] = lutData
+                boundSlotLutKeys[0] = cacheKey
+                boundSlotLutKeys[1] = null
+                boundSlotLutKeys[2] = null
                 renderer.uploadLut(lutData)
             }.onFailure { err ->
                 postStatusMessage("LUT parse error: ${err.localizedMessage}")
@@ -770,13 +1083,61 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadBuiltInLutAsync(lutId: String) {
         viewModelScope.launch(Dispatchers.Default) {
-            val lutData = CubeLutParser.generateBuiltInLut(lutId)
+            val cacheKey = "builtin:$lutId"
+            val lutData = lutDataCache.getOrPut(cacheKey) {
+                CubeLutParser.generateBuiltInLut(lutId)
+            }
+            boundSlotLutKeys[0] = cacheKey
+            boundSlotLutKeys[1] = null
+            boundSlotLutKeys[2] = null
             renderer.uploadLut(lutData)
+        }
+    }
+
+    /**
+     * Synchronizes up to 3 simultaneous 3D LUT texture slots onto the single-pass GPU pipeline.
+     * Uses an in-memory [lutDataCache] so tweaking blend modes, opacity, or order has zero I/O latency.
+     */
+    private fun syncMultiLutSlotsAsync(bindings: List<LutSlotBinding>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (slot in 0..2) {
+                val binding = bindings.getOrNull(slot)
+                if (binding == null) {
+                    if (boundSlotLutKeys[slot] != null) {
+                        boundSlotLutKeys[slot] = null
+                        renderer.clearLutSlot(slot)
+                    }
+                    continue
+                }
+                val cacheKey = if (binding.localPath != null) {
+                    "file:${binding.localPath}"
+                } else {
+                    "builtin:${binding.lutId}"
+                }
+                if (boundSlotLutKeys[slot] == cacheKey) {
+                    continue // Already bound in VRAM on this hardware slot
+                }
+                val lutData: Lut3DData? = lutDataCache[cacheKey] ?: if (binding.localPath != null) {
+                    CubeLutParser.parseFile(File(binding.localPath), binding.lutId).getOrNull()
+                } else {
+                    CubeLutParser.generateBuiltInLut(binding.lutId)
+                }
+                if (lutData != null) {
+                    lutDataCache[cacheKey] = lutData
+                    boundSlotLutKeys[slot] = cacheKey
+                    renderer.uploadLutSlot(slot, lutData)
+                } else {
+                    boundSlotLutKeys[slot] = null
+                    renderer.clearLutSlot(slot)
+                }
+            }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        selfTimerJob?.cancel()
+        runCatching { shutterSound?.release() }
         horizonTracker.stop()
         renderer.release()
     }

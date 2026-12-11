@@ -199,7 +199,7 @@ fun MediaViewerOverlay(
         ) {
             if (media.exifSummary.isNotBlank()) {
                 Text(
-                    text = "EXIF // ${media.exifSummary}",
+                    text = media.exifSummary,
                     style = MaterialTheme.typography.labelSmall,
                     color = PixiSecondarySilver
                 )

@@ -4,20 +4,27 @@ import com.example.pixizero.state.CCLayer
 import com.example.pixizero.state.CCLayerType
 import com.example.pixizero.state.CCParamKeys
 import com.example.pixizero.state.CameraState
+import com.example.pixizero.state.HistogramDisplayMode
 
 /**
  * Packed lock-free uniform snapshot for the single-pass OpenGL ES 3.0 uber-shader.
- * Uses a flat [FloatArray] (`packedFloats`) + [IntArray] (`layerOrder`) so rapid 120Hz slider
- * dragging writes directly to thread-safe GPU uniform buffers with zero GC churn.
+ * Carries up to 3 simultaneous 3D LUT weights & blend modes (`lutSlotActive[3]`,
+ * `lutSlotWeight[3]`, `lutSlotBlendMode[3]`) so multi-preset layer stacks run in
+ * ONE GPU pass at locked 60fps with zero GC churn.
  */
 class ShaderUniformSnapshot(
     val bypassCC: Boolean = false,
-    val showPeakingZebra: Boolean = false,
+    val showFocusPeaking: Boolean = false,
+    val showExposureZebras: Boolean = false,
     val showFalseColor: Boolean = false,
+    val frontSensorBoost: Float = 0.0f,
+    val computeHistogram: Boolean = true,
     val desqueezeFactor: Float = 1.0f,
     val splitWipeEnabled: Boolean = false,
     val splitWipeX: Float = 0.5f,
-    val lutEnabled: Boolean = false,
+    val lutSlotActive: IntArray = intArrayOf(0, 0, 0),
+    val lutSlotWeight: FloatArray = floatArrayOf(0f, 0f, 0f),
+    val lutSlotBlendMode: IntArray = intArrayOf(0, 0, 0),
     val layerOrder: IntArray = intArrayOf(0, 1, 2, 3, 4),
     val packedFloats: FloatArray = FloatArray(UNIFORM_FLOAT_COUNT)
 ) {
@@ -26,6 +33,10 @@ class ShaderUniformSnapshot(
     val contrast: Float get() = packedFloats[IDX_CONTRAST]
     val highlights: Float get() = packedFloats[IDX_HIGHLIGHTS]
     val shadows: Float get() = packedFloats[IDX_SHADOWS]
+    val fade: Float get() = packedFloats[IDX_FADE]
+    val clarity: Float get() = packedFloats[IDX_CLARITY]
+    val sharpness: Float get() = packedFloats[IDX_SHARPNESS]
+    val noiseReduction: Float get() = packedFloats[IDX_NOISE_REDUCTION]
 
     val toneCurveMix: Float get() = packedFloats[IDX_CURVE_MIX]
 
@@ -50,12 +61,17 @@ class ShaderUniformSnapshot(
 
     fun copyForCapture(bypassCC: Boolean): ShaderUniformSnapshot = ShaderUniformSnapshot(
         bypassCC = bypassCC,
-        showPeakingZebra = false,
+        showFocusPeaking = false,
+        showExposureZebras = false,
         showFalseColor = false,
+        frontSensorBoost = frontSensorBoost,
+        computeHistogram = false,
         desqueezeFactor = desqueezeFactor,
         splitWipeEnabled = false,
         splitWipeX = splitWipeX,
-        lutEnabled = lutEnabled,
+        lutSlotActive = lutSlotActive,
+        lutSlotWeight = lutSlotWeight,
+        lutSlotBlendMode = lutSlotBlendMode,
         layerOrder = layerOrder,
         packedFloats = packedFloats
     )
@@ -83,7 +99,11 @@ class ShaderUniformSnapshot(
         const val IDX_VIGNETTE_SOFTNESS = 19
         const val IDX_FILM_GRAIN = 20
         const val IDX_LUT_INTENSITY = 21
-        const val UNIFORM_FLOAT_COUNT = 22
+        const val IDX_FADE = 22
+        const val IDX_CLARITY = 23
+        const val IDX_SHARPNESS = 24
+        const val IDX_NOISE_REDUCTION = 25
+        const val UNIFORM_FLOAT_COUNT = 26
 
         fun fromCameraState(state: CameraState): ShaderUniformSnapshot {
             val soloId = state.soloLayerId
@@ -98,7 +118,28 @@ class ShaderUniformSnapshot(
             val colorMix = effectiveMix(color, soloId)
             val opticsMix = effectiveMix(optics, soloId)
             val lutMix = effectiveMix(lut, soloId)
-            val hasActiveLut = state.activeLutId != null && lutMix > 0.001f
+
+            val slotActive = IntArray(3)
+            val slotWeight = FloatArray(3)
+            val slotBlend = IntArray(3)
+
+            if (state.activeLutBindings.isNotEmpty() && lutMix > 0.001f) {
+                state.activeLutBindings.take(3).forEachIndexed { idx, binding ->
+                    val w = (binding.intensity * lutMix).coerceIn(0f, 1f)
+                    if (w > 0.001f) {
+                        slotActive[idx] = 1
+                        slotWeight[idx] = w
+                        slotBlend[idx] = binding.blendMode.shaderCode
+                    }
+                }
+            } else if (state.activeLutId != null && lutMix > 0.001f) {
+                val baseIntensity = (lut?.param(CCParamKeys.LUT_INTENSITY, 0.85f) ?: 0.85f) * lutMix
+                if (baseIntensity > 0.001f) {
+                    slotActive[0] = 1
+                    slotWeight[0] = baseIntensity.coerceIn(0f, 1f)
+                    slotBlend[0] = 0
+                }
+            }
 
             val order = IntArray(5) { idx ->
                 state.ccLayers.getOrNull(idx)?.type?.shaderCode ?: idx
@@ -110,6 +151,10 @@ class ShaderUniformSnapshot(
                 this[IDX_CONTRAST] = tone?.param(CCParamKeys.CONTRAST, 0f) ?: 0f
                 this[IDX_HIGHLIGHTS] = tone?.param(CCParamKeys.HIGHLIGHTS, 0f) ?: 0f
                 this[IDX_SHADOWS] = tone?.param(CCParamKeys.SHADOWS, 0f) ?: 0f
+                this[IDX_FADE] = tone?.param(CCParamKeys.FADE, 0f) ?: 0f
+                this[IDX_CLARITY] = tone?.param(CCParamKeys.CLARITY, 0f) ?: 0f
+                this[IDX_SHARPNESS] = tone?.param(CCParamKeys.SHARPNESS, 0f) ?: 0f
+                this[IDX_NOISE_REDUCTION] = tone?.param(CCParamKeys.NOISE_REDUCTION, 0f) ?: 0f
 
                 this[IDX_CURVE_MIX] = curveMix
 
@@ -130,17 +175,26 @@ class ShaderUniformSnapshot(
                 this[IDX_VIGNETTE_SOFTNESS] = optics?.param(CCParamKeys.VIGNETTE_SOFTNESS, 0.35f) ?: 0.35f
                 this[IDX_FILM_GRAIN] = optics?.param(CCParamKeys.FILM_GRAIN, 0f) ?: 0f
 
-                this[IDX_LUT_INTENSITY] = (lut?.param(CCParamKeys.LUT_INTENSITY, 0.85f) ?: 0.85f) * lutMix
+                this[IDX_LUT_INTENSITY] = slotWeight[0]
             }
+
+            val frontBoostEv = if (state.activeLens.isFront && state.frontSensorBoostEnabled) 0.35f else 0.0f
 
             return ShaderUniformSnapshot(
                 bypassCC = state.compareOriginal,
-                showPeakingZebra = state.showPeakingZebra,
+                showFocusPeaking = state.showFocusPeaking,
+                showExposureZebras = state.showExposureZebras,
                 showFalseColor = state.showFalseColor,
+                frontSensorBoost = frontBoostEv,
+                computeHistogram = state.showHistogram &&
+                    state.histogramMode != HistogramDisplayMode.MINIMIZED &&
+                    !state.cleanViewfinderMode,
                 desqueezeFactor = state.anamorphicDesqueeze.factor,
                 splitWipeEnabled = state.splitWipeEnabled,
                 splitWipeX = state.splitWipePosition,
-                lutEnabled = hasActiveLut,
+                lutSlotActive = slotActive,
+                lutSlotWeight = slotWeight,
+                lutSlotBlendMode = slotBlend,
                 layerOrder = order,
                 packedFloats = floats
             )

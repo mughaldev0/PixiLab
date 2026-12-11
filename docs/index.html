@@ -1,0 +1,884 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PIXI ZERO — Pro Photography &amp; Cinema Camera</title>
+  <meta name="description" content="Zero-lag single-pass OpenGL ES 3.0 Pro Photography &amp; Cinema Camera for Android with 52 curated presets, 24 offline 3D LUTs, Multi-Preset Layer Compositor, 2.5x GPU Focus Loupe, and BYOK Gemini AI Colorist." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --canvas: #050505;
+      --panel: #121214;
+      --slate: #1E1E22;
+      --border: #2C2C30;
+      --border-strong: #48484E;
+      --white: #FFFFFF;
+      --silver: #8E8E93;
+      --dim: #5A5A60;
+      --tally: #E53935;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: "Space Grotesk", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      background-color: var(--canvas);
+      color: var(--white);
+      font-family: var(--sans);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    body {
+      background-image:
+        linear-gradient(to right, rgba(44, 44, 48, 0.22) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(44, 44, 48, 0.22) 1px, transparent 1px);
+      background-size: 48px 48px;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .shell {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 20px 64px;
+    }
+
+    /* Top Calibrated HUD Bar */
+    .hud-bar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: rgba(5, 5, 5, 0.94);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .hud-inner {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 12px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: 0.16em;
+    }
+
+    .tally-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--tally);
+      box-shadow: 0 0 8px rgba(229, 57, 53, 0.65);
+    }
+
+    .hud-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 28px;
+      padding: 0 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.08em;
+      color: var(--silver);
+    }
+
+    .pill.live {
+      color: var(--white);
+      border-color: var(--border-strong);
+      background: var(--slate);
+    }
+
+    .pill:hover.link-pill {
+      border-color: var(--white);
+      color: var(--white);
+    }
+
+    /* Hero Reticle Enclosure */
+    .hero {
+      margin-top: 28px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 36px 28px;
+      position: relative;
+    }
+
+    .corner {
+      position: absolute;
+      width: 14px;
+      height: 14px;
+      border-color: var(--white);
+      border-style: solid;
+      pointer-events: none;
+    }
+    .corner.tl { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+    .corner.tr { top: -1px; right: -1px; border-width: 2px 2px 0 0; }
+    .corner.bl { bottom: -1px; left: -1px; border-width: 0 0 2px 2px; }
+    .corner.br { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+
+    .eyebrow {
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.16em;
+      color: var(--silver);
+      margin-bottom: 12px;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      font-family: var(--mono);
+      font-size: clamp(30px, 5.5vw, 52px);
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      line-height: 1.08;
+      margin-bottom: 16px;
+    }
+
+    .hero-sub {
+      max-width: 740px;
+      font-size: 16px;
+      color: var(--silver);
+      margin-bottom: 24px;
+    }
+
+    .spec-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 28px;
+    }
+
+    .spec-chip {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      padding: 5px 9px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      color: var(--white);
+    }
+
+    /* Primary Release Actions */
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      min-height: 48px;
+      padding: 0 22px;
+      background: var(--white);
+      color: var(--canvas);
+      border: 1px solid var(--white);
+      border-radius: 3px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      cursor: pointer;
+      transition: opacity 120ms ease;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.88;
+    }
+
+    .btn-secondary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      min-height: 48px;
+      padding: 0 18px;
+      background: var(--slate);
+      color: var(--white);
+      border: 1px solid var(--border-strong);
+      border-radius: 3px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.1em;
+      cursor: pointer;
+      transition: border-color 120ms ease;
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--white);
+    }
+
+    .release-telemetry {
+      margin-top: 20px;
+      padding: 14px 16px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+
+    .tele-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .tele-label {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      color: var(--dim);
+    }
+
+    .tele-val {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--white);
+      word-break: break-all;
+    }
+
+    /* Release Notes & CLI Block */
+    .release-notes-box {
+      margin-top: 14px;
+      padding: 14px 16px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+    }
+
+    .box-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      color: var(--silver);
+    }
+
+    .notes-pre {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--silver);
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 190px;
+      overflow-y: auto;
+    }
+
+    .cli-bar {
+      margin-top: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      background: var(--slate);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--white);
+      overflow-x: auto;
+    }
+
+    .copy-btn {
+      flex-shrink: 0;
+      padding: 5px 10px;
+      background: var(--canvas);
+      color: var(--white);
+      border: 1px solid var(--border-strong);
+      border-radius: 2px;
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.1em;
+      cursor: pointer;
+    }
+
+    .copy-btn:hover {
+      background: var(--white);
+      color: var(--canvas);
+    }
+
+    /* Metrics Strip */
+    .metrics-strip {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+
+    .metric-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .metric-val {
+      font-family: var(--mono);
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--white);
+    }
+
+    .metric-label {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      color: var(--silver);
+    }
+
+    /* Section Headings */
+    .section-head {
+      margin: 40px 0 14px;
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 8px;
+    }
+
+    .section-head h2 {
+      font-family: var(--mono);
+      font-size: 13px;
+      letter-spacing: 0.16em;
+      color: var(--white);
+    }
+
+    .section-head span {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.12em;
+      color: var(--silver);
+    }
+
+    /* Feature Grid */
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-tag {
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+      color: var(--dim);
+      text-transform: uppercase;
+    }
+
+    .card h3 {
+      font-family: var(--mono);
+      font-size: 13px;
+      letter-spacing: 0.08em;
+      color: var(--white);
+    }
+
+    .card p {
+      font-size: 13.5px;
+      color: var(--silver);
+    }
+
+    /* Preset Category Showcase */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+      gap: 10px;
+    }
+
+    .preset-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .swatch {
+      height: 28px;
+      border-radius: 2px;
+      border: 1px solid var(--border);
+    }
+
+    .preset-title {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      color: var(--white);
+    }
+
+    .preset-meta {
+      font-family: var(--mono);
+      font-size: 9.5px;
+      letter-spacing: 0.08em;
+      color: var(--silver);
+    }
+
+    .category-summary {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+    }
+
+    .cat-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .cat-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      color: var(--white);
+    }
+
+    .cat-count {
+      font-size: 10px;
+      color: var(--silver);
+    }
+
+    .cat-list {
+      font-size: 12.5px;
+      color: var(--silver);
+      line-height: 1.5;
+    }
+
+    footer {
+      margin-top: 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--dim);
+    }
+  </style>
+</head>
+<body>
+  <header class="hud-bar">
+    <div class="hud-inner">
+      <div class="brand">
+        <span class="tally-dot" aria-hidden="true"></span>
+        <span>PIXI ZERO</span>
+      </div>
+      <div class="hud-meta">
+        <span class="pill live" id="hud-version">CHECKING RELEASE...</span>
+        <span class="pill">com.mughaldev.pixizero</span>
+        <a class="pill link-pill" id="hud-repo-link" href="https://github.com" target="_blank" rel="noopener">GITHUB REPO ↗</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <span class="corner tl"></span>
+      <span class="corner tr"></span>
+      <span class="corner bl"></span>
+      <span class="corner br"></span>
+
+      <div class="eyebrow">SINGLE-PASS OPENGL ES 3.0 CINEMA ENGINE</div>
+      <h1>PIXI ZERO</h1>
+      <p class="hero-sub">
+        Zero-lag Pro Photography &amp; Cinema Camera for Android. Sensor frames stay 100% in GPU VRAM through a single-pass GLSL ES 3.0 uber-shader featuring a Multi-Preset Layer Compositor, 52 curated offline looks, 24 built-in 3D LUTs, live 2.5x GPU Focus Loupe, and BYOK Gemini 2.5 Flash AI color grading.
+      </p>
+
+      <div class="spec-strip">
+        <span class="spec-chip">GLSL ES 3.0 SINGLE-PASS</span>
+        <span class="spec-chip">52 CURATED PRESETS</span>
+        <span class="spec-chip">24 OFFLINE 3D LUTS</span>
+        <span class="spec-chip">MULTI-PRESET COMPOSITOR</span>
+        <span class="spec-chip">2.5x GPU FOCUS LOUPE</span>
+        <span class="spec-chip">FULL .PIXI.JSON BACKUP</span>
+        <span class="spec-chip">BYOK GEMINI AI COLORIST</span>
+      </div>
+
+      <div class="cta-row">
+        <a id="download-apk-btn" class="btn-primary" href="#" rel="noopener">
+          <span id="download-btn-label">DOWNLOAD LATEST APK</span>
+        </a>
+        <a id="releases-page-btn" class="btn-secondary" href="#" target="_blank" rel="noopener">
+          ALL RELEASES ↗
+        </a>
+      </div>
+
+      <div class="release-telemetry">
+        <div class="tele-cell">
+          <span class="tele-label">LATEST VERSION</span>
+          <span class="tele-val" id="tele-version">—</span>
+        </div>
+        <div class="tele-cell">
+          <span class="tele-label">APK ARTIFACT</span>
+          <span class="tele-val" id="tele-asset">—</span>
+        </div>
+        <div class="tele-cell">
+          <span class="tele-label">PACKAGE SIZE</span>
+          <span class="tele-val" id="tele-size">—</span>
+        </div>
+        <div class="tele-cell">
+          <span class="tele-label">PUBLISHED</span>
+          <span class="tele-val" id="tele-date">—</span>
+        </div>
+      </div>
+
+      <div class="release-notes-box">
+        <div class="box-header">
+          <span>LATEST RELEASE NOTES</span>
+          <span id="repo-slug-label">AUTO-DETECTING REPO</span>
+        </div>
+        <pre class="notes-pre" id="release-notes">Querying GitHub Releases API for the newest compiled PIXI ZERO APK...</pre>
+
+        <div class="cli-bar">
+          <code id="gh-cli-cmd">gh release download --pattern '*.apk'</code>
+          <button type="button" class="copy-btn" id="copy-cli-btn">COPY</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="metrics-strip" aria-label="Engine Specifications">
+      <div class="metric-box">
+        <span class="metric-val">52</span>
+        <span class="metric-label">CURATED PRESETS</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-val">24</span>
+        <span class="metric-label">OFFLINE 3D LUTS</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-val">2.5x</span>
+        <span class="metric-label">GPU FOCUS LOUPE</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-val">&lt; 2ms</span>
+        <span class="metric-label">SINGLE-PASS SHADER</span>
+      </div>
+      <div class="metric-box">
+        <span class="metric-val">14</span>
+        <span class="metric-label">UNDO HISTORY STEPS</span>
+      </div>
+    </section>
+
+    <div class="section-head">
+      <h2>SYSTEM ARCHITECTURE</h2>
+      <span>ZERO CPU BITMAP COPIES</span>
+    </div>
+
+    <section class="grid">
+      <article class="card">
+        <span class="card-tag">GPU PIPELINE</span>
+        <h3>SINGLE-PASS UBER-SHADER</h3>
+        <p>Routes CameraX &amp; Camera2 Interop directly into <code>GL_TEXTURE_EXTERNAL_OES</code>. Executes merged CC stacks, 256×1 RGB curves, up to 3 simultaneous 3D LUTs, anamorphic de-squeeze, false color IRE, focus peaking, zebras, and true Left | Right split-screen wipe in one pass.</p>
+      </article>
+      <article class="card">
+        <span class="card-tag">LAYER COMPOSITOR</span>
+        <h3>MULTI-PRESET STACKING</h3>
+        <p>Stack 2, 3, or more presets with Normal, Multiply, Screen, Overlay, Soft Light, and Color blend modes, master opacity, and granular inner-property toggles. Bake any mixed stack into a single unified <code>.pixi.json</code> look in one tap.</p>
+      </article>
+      <article class="card">
+        <span class="card-tag">CRITICAL FOCUS</span>
+        <h3>2.5x GPU LOUPE &amp; PEAKING</h3>
+        <p>Long-press and drag anywhere on the live viewfinder to inspect fine detail inside a circular 2.5x GPU magnifier with automatic Focus Peaking and precision hairlines — preview-only with zero frame drops.</p>
+      </article>
+      <article class="card">
+        <span class="card-tag">3D LUT VAULT</span>
+        <h3>24 OFFLINE + .CUBE IMPORT</h3>
+        <p>Includes 24 built-in procedural <code>17×17×17</code> 3D LUTs across Film, Cinema, Monochrome, and Creative categories with a live intensity slider, local <code>.cube</code> file import, and direct GitHub Raw LUT downloads.</p>
+      </article>
+      <article class="card">
+        <span class="card-tag">PRO ERGONOMICS</span>
+        <h3>4-EDGE HUD &amp; GESTURE CONTROLS</h3>
+        <p>Balanced Top, Left, Right, and Bottom hardware rails, single Eye Clean HUD toggle, right-edge vertical EV swipe (<code>-3.0..+3.0 EV</code>), instant focal snap pills (<code>0.6x</code> / <code>1x</code> / <code>2x</code> / <code>3x</code> / <code>5x</code>), and pinned Recent &amp; Starred quick-jump bar.</p>
+      </article>
+      <article class="card">
+        <span class="card-tag">PORTABILITY &amp; AI</span>
+        <h3>FULL BACKUP &amp; BYOK GEMINI AI</h3>
+        <p>One-tap full <code>.pixi.json</code> backup &amp; restore for custom presets, baked stacks, <code>C1</code>–<code>C3</code> memory slots, and favorites — paired with offline QR sharing and a BYOK Gemini 2.5 Flash AI Colorist routed through <code>CameraCommandBus</code>.</p>
+      </article>
+    </section>
+
+    <div class="section-head">
+      <h2>SIGNATURE LOOKS FROM THE 52-PRESET LIBRARY</h2>
+      <span>PRE-INSTALLED OFFLINE</span>
+    </div>
+
+    <section class="preset-grid">
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #2A241E, #C89D72, #F3E2C6);"></div>
+        <div class="preset-title">KODAK PORTRA 400</div>
+        <div class="preset-meta">FILM STOCK • CURVE • SPLIT • GRAIN</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #0E2433, #47697E, #F2A45A);"></div>
+        <div class="preset-title">CINESTILL 800T</div>
+        <div class="preset-meta">FILM STOCK • HALATION • LUT</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #0E303B, #3E6F78, #E9A154);"></div>
+        <div class="preset-title">TEAL &amp; ORANGE ANAMORPHIC</div>
+        <div class="preset-meta">CINEMA • CURVE • SPLIT • LUT</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #261C14, #BA7A42, #F2CC96);"></div>
+        <div class="preset-title">DUNE DESERT WARMTH</div>
+        <div class="preset-meta">CINEMA • CURVE • HALATION • LUT</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #1E1815, #B88B72, #F5E2D4);"></div>
+        <div class="preset-title">NATURAL SKIN GLOW</div>
+        <div class="preset-meta">PORTRAIT • CURVE • SOFT HALATION</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #12161A, #5B6670, #CFD6DC);"></div>
+        <div class="preset-title">TOKYO RAIN</div>
+        <div class="preset-meta">STREET • SPLIT • CURVE • LUT</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #0A0A0C, #63656A, #F2F2F4);"></div>
+        <div class="preset-title">ILFORD HP5 NOIR</div>
+        <div class="preset-meta">NOIR • MONO • 35MM GRAIN • LUT</div>
+      </div>
+      <div class="preset-card">
+        <div class="swatch" style="background: linear-gradient(90deg, #071A26, #287C8F, #E35DB2);"></div>
+        <div class="preset-title">TOKYO CYBER NIGHT</div>
+        <div class="preset-meta">NIGHT / NEON • SPLIT • HALATION</div>
+      </div>
+    </section>
+
+    <section class="category-summary" aria-label="All 52 Curated Presets by Category">
+      <div class="cat-box">
+        <div class="cat-header"><span>FILM STOCK</span><span class="cat-count">12 PRESETS</span></div>
+        <p class="cat-list">Kodak Portra 400, Kodak Portra 800, Kodak Gold 200, Kodak Ektar 100, Kodachrome 64, Cinestill 800T, Cinestill 50D, Fuji Classic Chrome, Fuji Velvia 50, Fuji Provia 100F, Fuji Superia 400, Agfa Vista 400</p>
+      </div>
+      <div class="cat-box">
+        <div class="cat-header"><span>CINEMA</span><span class="cat-count">12 PRESETS</span></div>
+        <p class="cat-list">Teal &amp; Orange Anamorphic, Bleach Bypass, Golden Hour Haze, Log-C Flat Base, Dune Desert Warmth, Blade Runner Teal, Oppenheimer IMAX, Fincher Cold Steel, Wes Pastel Warmth, Matrix Emerald, Wong Kar-wai Emerald, Amélie Amber</p>
+      </div>
+      <div class="cat-box">
+        <div class="cat-header"><span>PORTRAIT</span><span class="cat-count">8 PRESETS</span></div>
+        <p class="cat-list">Natural Skin Glow, Warm Editorial, Creamy Studio, Matte Pastel, Soft High Key, Deep Bronze, Porcelain Cool, Dramatic Chiaroscuro</p>
+      </div>
+      <div class="cat-box">
+        <div class="cat-header"><span>STREET</span><span class="cat-count">8 PRESETS</span></div>
+        <p class="cat-list">Urban Grit, Concrete Cool, Tokyo Rain, Subway Tungsten, Vintage Chrome, Cross Process, Lomo 800, High Contrast Street</p>
+      </div>
+      <div class="cat-box">
+        <div class="cat-header"><span>NOIR &amp; MONOCHROME</span><span class="cat-count">6 PRESETS</span></div>
+        <p class="cat-list">Ilford HP5 Noir, Leica Monochrom, Kodak Tri-X 400, Ansel Landscape B&amp;W, Silver Gelatin, Infrared B&amp;W</p>
+      </div>
+      <div class="cat-box">
+        <div class="cat-header"><span>NIGHT &amp; NEON</span><span class="cat-count">6 PRESETS</span></div>
+        <p class="cat-list">Tokyo Cyber Night, Cyberpunk Magenta, Midnight Cobalt, Sodium Vapor, Emerald Club, Deep Space Astro</p>
+      </div>
+    </section>
+
+    <footer>
+      <span>PIXI ZERO · ANDROID PRO CAMERA ENGINE</span>
+      <span id="footer-build-origin">POWERED BY GITHUB RELEASES &amp; PAGES</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const hudVersion = document.getElementById("hud-version");
+      const hudRepoLink = document.getElementById("hud-repo-link");
+      const downloadBtn = document.getElementById("download-apk-btn");
+      const downloadLabel = document.getElementById("download-btn-label");
+      const releasesBtn = document.getElementById("releases-page-btn");
+      const teleVersion = document.getElementById("tele-version");
+      const teleAsset = document.getElementById("tele-asset");
+      const teleSize = document.getElementById("tele-size");
+      const teleDate = document.getElementById("tele-date");
+      const notesEl = document.getElementById("release-notes");
+      const slugLabel = document.getElementById("repo-slug-label");
+      const cliCmdEl = document.getElementById("gh-cli-cmd");
+      const copyCliBtn = document.getElementById("copy-cli-btn");
+
+      function detectRepository() {
+        const params = new URLSearchParams(window.location.search);
+        const override = params.get("repo");
+        if (override && override.includes("/")) {
+          const [owner, repo] = override.split("/");
+          return { owner, repo };
+        }
+
+        const host = window.location.hostname || "";
+        const pathParts = (window.location.pathname || "/")
+          .split("/")
+          .filter(Boolean);
+
+        // Standard Project Pages: <owner>.github.io/<repo>/...
+        if (host.endsWith(".github.io")) {
+          const owner = host.replace(/\.github\.io$/i, "");
+          const repo = pathParts.length > 0 ? pathParts[0] : host;
+          return { owner, repo };
+        }
+
+        return null;
+      }
+
+      function formatBytes(bytes) {
+        if (!bytes || isNaN(bytes)) return "—";
+        const mb = bytes / (1024 * 1024);
+        return mb.toFixed(2) + " MB";
+      }
+
+      function formatDate(iso) {
+        if (!iso) return "—";
+        try {
+          return new Date(iso).toISOString().replace("T", " ").slice(0, 16) + " UTC";
+        } catch (_) {
+          return iso;
+        }
+      }
+
+      copyCliBtn.addEventListener("click", function () {
+        const text = cliCmdEl.textContent || "";
+        if (!navigator.clipboard) return;
+        navigator.clipboard.writeText(text).then(function () {
+          copyCliBtn.textContent = "COPIED";
+          setTimeout(function () { copyCliBtn.textContent = "COPY"; }, 1800);
+        });
+      });
+
+      const detected = detectRepository();
+      if (!detected) {
+        hudVersion.textContent = "GITHUB PAGES READY";
+        slugLabel.textContent = "DEPLOY TO <OWNER>.GITHUB.IO/<REPO>";
+        notesEl.textContent =
+          "Host this page on GitHub Pages (or pass ?repo=owner/name in the URL) to automatically query the GitHub Releases API and bind the newest compiled PIXI ZERO APK.";
+        return;
+      }
+
+      const fullSlug = detected.owner + "/" + detected.repo;
+      const repoUrl = "https://github.com/" + fullSlug;
+      const latestReleasesUrl = repoUrl + "/releases/latest";
+
+      slugLabel.textContent = fullSlug.toUpperCase();
+      hudRepoLink.href = repoUrl;
+      releasesBtn.href = repoUrl + "/releases";
+      downloadBtn.href = latestReleasesUrl;
+      cliCmdEl.textContent = "gh release download -R " + fullSlug + " --pattern '*.apk'";
+
+      fetch("https://api.github.com/repos/" + fullSlug + "/releases/latest", {
+        headers: { "Accept": "application/vnd.github+json" }
+      })
+        .then(function (res) {
+          if (!res.ok) throw new Error("HTTP " + res.status);
+          return res.json();
+        })
+        .then(function (release) {
+          const tag = release.tag_name || "LATEST";
+          const assets = Array.isArray(release.assets) ? release.assets : [];
+          const apkAsset = assets.find(function (a) {
+            return a.name && a.name.toLowerCase().endsWith(".apk");
+          });
+
+          hudVersion.textContent = "LIVE " + tag;
+          teleVersion.textContent = tag;
+          teleDate.textContent = formatDate(release.published_at);
+
+          if (apkAsset && apkAsset.browser_download_url) {
+            downloadBtn.href = apkAsset.browser_download_url;
+            downloadLabel.textContent = "DOWNLOAD LATEST APK (" + tag + ")";
+            teleAsset.textContent = apkAsset.name;
+            teleSize.textContent = formatBytes(apkAsset.size);
+          } else {
+            downloadBtn.href = release.html_url || latestReleasesUrl;
+            downloadLabel.textContent = "OPEN RELEASE " + tag;
+            teleAsset.textContent = "OPEN GITHUB RELEASE";
+            teleSize.textContent = "—";
+          }
+
+          cliCmdEl.textContent =
+            "gh release download " + tag + " -R " + fullSlug + " --pattern '*.apk'";
+          notesEl.textContent = (release.body || "").trim() || ("Release " + tag + " published.");
+        })
+        .catch(function () {
+          hudVersion.textContent = "RELEASES PORTAL";
+          downloadBtn.href = latestReleasesUrl;
+          downloadLabel.textContent = "DOWNLOAD LATEST APK";
+          teleVersion.textContent = "LATEST";
+          teleAsset.textContent = "GITHUB RELEASES";
+          notesEl.textContent =
+            "Awaiting first GitHub Actions release build (or API rate limit reached). Tap DOWNLOAD LATEST APK to open the GitHub Releases page directly.";
+        });
+    })();
+  </script>
+</body>
+</html>

@@ -1,12 +1,20 @@
 package com.example.pixizero.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,11 +45,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,11 +68,11 @@ import com.example.pixizero.ui.components.AiColoristDrawer
 import com.example.pixizero.ui.components.BottomCaptureBar
 import com.example.pixizero.ui.components.MediaViewerOverlay
 import com.example.pixizero.ui.components.ModularDock
-import com.example.pixizero.ui.components.QuickMemoryBar
 import com.example.pixizero.ui.components.ScanPresetQrOverlay
 import com.example.pixizero.ui.components.SharePresetQrDialog
 import com.example.pixizero.ui.components.TopHudBar
 import com.example.pixizero.ui.components.ViewfinderZone
+import com.example.pixizero.ui.panels.SettingsModalSheet
 import com.example.ui.theme.PixiBorderHairline
 import com.example.ui.theme.PixiObsidian
 import com.example.ui.theme.PixiPitchBlack
@@ -70,20 +80,22 @@ import com.example.ui.theme.PixiPureWhite
 import com.example.ui.theme.PixiSecondarySilver
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 /**
- * Root Compose Screen for PIXI ZERO (Phase 1 + Phase 2).
+ * Root Compose Screen for PIXI ZERO (Phase 1 + Phase 2 + Ease-of-Access Upgrades).
  * Organizes the 5 strict non-overlapping zones + non-blocking AI Colorist & QR Scanner overlays:
- * 1. Top Telemetry & HUD Bar (Wordmark, De-Squeeze Pill, False Color IRE, AI Colorist, Telemetry, Tools)
- * 2. Center Full-Bleed OpenGL ES 3.0 Viewfinder (Split-Screen Wipe, Horizon Crosshair, IRE Legend, AI Drawer)
- * 3. Quick Memory Bar (C1 / C2 / C3 + SPLIT + RAW Hold-to-Compare)
- * 4. Fixed-Height Modular Dock (OPTICS | CC STACK + QR | LUT VAULT | SYSTEM — Zero Layout Shift)
+ * 1. Top Telemetry & HUD Bar (Wordmark, De-Squeeze Pill, False Color IRE, AI Colorist, Telemetry, Drive Mode, Tools)
+ * 2. Center Full-Bleed OpenGL ES 3.0 Viewfinder (Swipe Presets, Double-Tap Flip, Quick-Access Rail, Split Wipe, Horizon)
+ * 3. Quick Memory Bar (C1 / C2 / C3 + Active Preset + Undo + Clean View + SPLIT + RAW Hold-to-Compare)
+ * 4. Fixed-Height Modular Dock (PRESETS | OPTICS | CC STACK | LUT VAULT | SYSTEM — Zero Layout Shift)
  * 5. Bottom Shutter Deck (Square Thumbnail, Machined Shutter/Record, Lens Selector, Reset All CC)
  */
 @Composable
 fun CameraScreen(
     viewModel: CameraViewModel = viewModel(),
-    volumeShutterEvents: SharedFlow<Unit> = remember { MutableSharedFlow() }
+    volumeKeyEvents: SharedFlow<Int> = remember { MutableSharedFlow() }
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -118,6 +130,14 @@ fun CameraScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.importPresetFromUri(uri)
+        }
+    }
+
+    val importCubeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importLocalCubeFromUri(uri)
         }
     }
 
@@ -171,6 +191,33 @@ fun CameraScreen(
         }
     }
 
+    // Apply real Android Window flags for Keep Screen Awake and Outdoor Max Brightness
+    DisposableEffect(context, state.keepScreenAwake, state.maxScreenBrightness) {
+        val window = (context as? Activity)?.window
+        if (window != null) {
+            if (state.keepScreenAwake) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            val lp = window.attributes
+            lp.screenBrightness = if (state.maxScreenBrightness) {
+                1.0f
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = lp
+        }
+        onDispose {
+            if (window != null) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val lp = window.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+            }
+        }
+    }
+
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     var showMediaViewer by remember { mutableStateOf(false) }
 
@@ -197,6 +244,15 @@ fun CameraScreen(
         viewModel.attachHardwareOpticsApplier { optics ->
             cameraManager.applyOptics(optics)
         }
+        viewModel.attachFlashTorchApplier { mode ->
+            cameraManager.applyFlashTorchMode(mode)
+        }
+        viewModel.attachAeAfLockApplier { locked ->
+            cameraManager.applyAeAfLock(locked)
+        }
+        viewModel.attachMeteringModeApplier { mode ->
+            cameraManager.applyMeteringMode(mode)
+        }
         onDispose {
             cameraManager.unbind()
         }
@@ -204,9 +260,22 @@ fun CameraScreen(
 
     LaunchedEffect(
         previewViewRef,
+        state.splitWipeEnabled,
+        state.loupeEnabled,
+        state.activeLens,
+        state.captureAspectRatio
+    ) {
+        previewViewRef?.let { pv ->
+            cameraManager.updateSplitScreenAxis(pv)
+        }
+    }
+
+    LaunchedEffect(
+        previewViewRef,
         state.activeLens,
         state.videoResolution,
-        state.videoFrameRate
+        state.videoFrameRate,
+        state.captureAspectRatio
     ) {
         val pv = previewViewRef ?: return@LaunchedEffect
         cameraManager.bindCamera(
@@ -215,6 +284,8 @@ fun CameraScreen(
             lens = state.activeLens,
             resolution = state.videoResolution,
             frameRate = state.videoFrameRate,
+            aspectRatio = state.captureAspectRatio,
+            flashTorchMode = state.flashTorchMode,
             initialOptics = state.optics
         )
     }
@@ -222,21 +293,33 @@ fun CameraScreen(
     val triggerShutterAction: () -> Unit = {
         when (state.cameraMode) {
             CameraMode.PHOTO -> {
-                if (!state.isCapturingPhoto) {
-                    viewModel.setCapturingPhoto(true)
-                    val meta = ExifStampMetadata(
-                        iso = state.telemetry.liveIso,
-                        shutterSpeedFormatted = formatShutterSpeed(state.telemetry.liveShutterNs),
-                        kelvin = state.telemetry.liveKelvin,
-                        focalLabel = state.activeLens.label,
-                        lutName = state.activeLutName
-                    )
-                    cameraManager.capturePhoto(
-                        dualSave = state.dualSaveEnabled,
-                        archivalFrameStamp = state.archivalFrameStampEnabled,
-                        exifMeta = meta
-                    ) {
-                        viewModel.setCapturingPhoto(false)
+                if (state.timerCountdownRemaining != null) {
+                    viewModel.cancelSelfTimer()
+                } else if (!state.isCapturingPhoto) {
+                    viewModel.captureWithDriveMode {
+                        val latest = viewModel.state.value
+                        viewModel.setCapturingPhoto(true)
+                        val meta = ExifStampMetadata(
+                            iso = latest.telemetry.liveIso,
+                            shutterSpeedFormatted = formatShutterSpeed(latest.telemetry.liveShutterNs),
+                            kelvin = latest.telemetry.liveKelvin,
+                            focalLabel = latest.activeLens.label,
+                            lutName = latest.activeLutName
+                        )
+                        suspendCancellableCoroutine<Unit> { cont ->
+                            cameraManager.capturePhoto(
+                                dualSave = latest.dualSaveEnabled,
+                                archivalFrameStamp = latest.archivalFrameStampEnabled,
+                                aspectRatio = latest.captureAspectRatio,
+                                flashTorchMode = latest.flashTorchMode,
+                                exifMeta = meta,
+                                jpegQuality = latest.jpegQuality.quality,
+                                mirrorFrontCamera = latest.mirrorFrontCamera
+                            ) {
+                                viewModel.setCapturingPhoto(false)
+                                if (cont.isActive) cont.resume(Unit)
+                            }
+                        }
                     }
                 }
             }
@@ -247,20 +330,34 @@ fun CameraScreen(
     }
     val latestShutterAction by rememberUpdatedState(triggerShutterAction)
 
-    // Physical Hardware Volume Up / Down Key Shutter
-    LaunchedEffect(volumeShutterEvents) {
-        volumeShutterEvents.collect {
+    // Physical Hardware Volume Up / Down Key Remapper (Shutter, Zoom, EV ±, or Preset Cycle)
+    LaunchedEffect(volumeKeyEvents) {
+        volumeKeyEvents.collect { direction ->
             if (!showMediaViewer && !showShareQrDialog) {
-                latestShutterAction()
+                viewModel.handleVolumeKey(direction) {
+                    latestShutterAction()
+                }
             }
         }
     }
 
-    BackHandler(enabled = showQrScanner || state.showAiDrawer) {
-        if (showQrScanner) {
-            showQrScanner = false
-        } else if (state.showAiDrawer) {
-            viewModel.commandBus.setAiDrawerOpen(false)
+    BackHandler(
+        enabled = state.timerCountdownRemaining != null ||
+            state.showSettingsModal ||
+            showQrScanner ||
+            state.showAiDrawer ||
+            state.showPresetStackDrawer ||
+            state.isPresetInspectorOpen ||
+            state.cleanViewfinderMode
+    ) {
+        when {
+            state.timerCountdownRemaining != null -> viewModel.cancelSelfTimer()
+            state.showSettingsModal -> viewModel.commandBus.setSettingsModalOpen(false)
+            showQrScanner -> showQrScanner = false
+            state.showAiDrawer -> viewModel.commandBus.setAiDrawerOpen(false)
+            state.showPresetStackDrawer -> viewModel.commandBus.setPresetStackDrawerOpen(false)
+            state.isPresetInspectorOpen -> viewModel.commandBus.setPresetInspectorOpen(false)
+            state.cleanViewfinderMode -> viewModel.commandBus.setCleanViewfinderMode(false)
         }
     }
 
@@ -270,35 +367,57 @@ fun CameraScreen(
             .background(PixiPitchBlack)
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // ZONE 1: TOP TELEMETRY & HUD BAR
+            // ZONE 1: TOP TELEMETRY & GLOBAL SYSTEM ACTIONS BAR
+            // Always mounted so the single Eye button stays anchored at top-right in Clean Viewfinder Mode.
             TopHudBar(
                 state = state,
-                onCycleGrid = { viewModel.commandBus.cycleGridMode() },
-                onCycleDesqueeze = { viewModel.commandBus.cycleAnamorphicDesqueeze() },
-                onToggleFalseColor = { viewModel.commandBus.toggleFalseColor() },
+                onCycleMeteringMode = { viewModel.commandBus.cycleExposureMeteringMode() },
+                onToggleCleanView = { viewModel.commandBus.toggleCleanViewfinderMode() },
                 onToggleAiDrawer = { viewModel.commandBus.toggleAiDrawer() },
-                onToggleHistogram = { viewModel.commandBus.toggleHistogram() },
-                onTogglePeakingZebra = { viewModel.commandBus.togglePeakingZebra() },
-                onToggleHorizonLevel = { viewModel.commandBus.toggleHorizonLevel() }
+                onOpenSettings = { viewModel.commandBus.toggleSettingsModal() },
+                modifier = Modifier.zIndex(20f)
             )
 
-            // ZONE 2: CENTER FULL-BLEED VIEWFINDER + NON-BLOCKING AI DRAWER / QR SCANNER
+            // ZONE 2: CENTER FULL-BLEED VIEWFINDER + LEFT/RIGHT ERGONOMIC RAILS + OVERLAYS
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .zIndex(0f)
+                    .clipToBounds()
             ) {
                 ViewfinderZone(
                     state = state,
                     histogram = histogram,
                     horizon = horizon,
                     onPreviewViewReady = { pv -> previewViewRef = pv },
-                    onTapToFocus = { x, y -> cameraManager.tapToFocus(x, y) },
+                    onTapToFocus = { x, y -> cameraManager.tapToFocus(x, y, state.meteringMode) },
+                    onExposureBiasChange = { ev -> viewModel.commandBus.setExposure(ev) },
+                    onCycleHistogramMode = { viewModel.commandBus.cycleHistogramMode() },
                     onPinchZoom = { scaleFactor ->
                         val nextZoom = (state.optics.zoomRatio * scaleFactor).coerceIn(0.6f, 8.0f)
                         viewModel.commandBus.setZoomRatio(nextZoom)
                     },
+                    onSwipePreset = { step -> viewModel.commandBus.cyclePreset(step) },
+                    onDoubleTapFlipLens = { viewModel.commandBus.flipFrontRearLens() },
+                    onSelectFlashTorch = { mode -> viewModel.commandBus.setFlashTorchMode(mode) },
+                    onCycleSelfTimer = { viewModel.commandBus.cycleSelfTimer() },
+                    onToggleAeAfLock = { viewModel.commandBus.toggleAeAfLock() },
+                    onToggleSplitWipe = { viewModel.commandBus.toggleSplitWipe() },
+                    onLoadSlot = { slot -> viewModel.commandBus.loadMemorySlot(slot) },
+                    onSaveSlot = { slot -> viewModel.commandBus.saveMemorySlot(slot) },
+                    onInstantNoneClear = { viewModel.commandBus.applyNoneOriginalPreset() },
+                    onSelectGrid = { mode -> viewModel.commandBus.setGridMode(mode) },
+                    onToggleFocusPeaking = { viewModel.commandBus.toggleFocusPeaking() },
+                    onToggleExposureZebras = { viewModel.commandBus.toggleExposureZebras() },
+                    onToggleFalseColor = { viewModel.commandBus.toggleFalseColor() },
+                    onToggleHorizonLevel = { viewModel.commandBus.toggleHorizonLevel() },
                     onSplitWipeDrag = { pos -> viewModel.commandBus.setSplitWipePosition(pos) },
+                    onLoupeChanged = { active, nx, ny ->
+                        if (active) previewViewRef?.let { cameraManager.updateSplitScreenAxis(it) }
+                        viewModel.updateLoupe(active, nx, ny)
+                    },
+                    onCancelTimer = { viewModel.cancelSelfTimer() },
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -315,10 +434,8 @@ fun CameraScreen(
                         },
                         onOpenKeySettings = {
                             viewModel.commandBus.setAiDrawerOpen(false)
-                            if (state.activeDockTab != DockTab.SETTINGS) {
-                                viewModel.commandBus.selectDockTab(DockTab.SETTINGS)
-                            }
-                            viewModel.commandBus.setDockExpanded(true)
+                            viewModel.commandBus.setCleanViewfinderMode(false)
+                            viewModel.commandBus.setSettingsModalOpen(true)
                         },
                         onClearLogs = { viewModel.clearAiLogs() },
                         onClose = { viewModel.commandBus.setAiDrawerOpen(false) },
@@ -345,69 +462,69 @@ fun CameraScreen(
                 }
             }
 
-            // ZONE 3: QUICK MEMORY BAR (C1 / C2 / C3 + ACTIVE PRESET + SPLIT + RAW)
-            QuickMemoryBar(
-                state = state,
-                onLoadSlot = { slot -> viewModel.commandBus.loadMemorySlot(slot) },
-                onSaveSlot = { slot -> viewModel.commandBus.saveMemorySlot(slot) },
-                onOpenPresets = {
-                    if (state.activeDockTab != DockTab.PRESETS) {
-                        viewModel.commandBus.selectDockTab(DockTab.PRESETS)
-                    }
-                    viewModel.commandBus.setDockExpanded(true)
-                },
-                onToggleSplitWipe = { viewModel.commandBus.toggleSplitWipe() },
-                onCompareHoldChanged = { bypass -> viewModel.commandBus.setCompareOriginal(bypass) }
-            )
+            // ZONE 4: COLLAPSIBLE FIXED-HEIGHT MODULAR DOCK (Smoothly fades out in Clean Viewfinder Mode)
+            AnimatedVisibility(
+                visible = !state.cleanViewfinderMode,
+                enter = fadeIn(tween(220)) + expandVertically(tween(220)),
+                exit = fadeOut(tween(220)) + shrinkVertically(tween(220)),
+                modifier = Modifier.zIndex(20f)
+            ) {
+                ModularDock(
+                    state = state,
+                    commandBus = viewModel.commandBus,
+                    onSaveCustomPreset = { name, category, lockWb, lockEv ->
+                        viewModel.saveCurrentAsPreset(
+                            presetName = name,
+                            category = category,
+                            lockWhiteBalance = lockWb,
+                            lockExposureEv = lockEv
+                        )
+                    },
+                    onBakePresetStack = { name, category, lockWb, lockEv ->
+                        viewModel.bakeCurrentPresetStack(
+                            newPresetName = name,
+                            category = category,
+                            lockWhiteBalance = lockWb,
+                            lockExposureEv = lockEv
+                        )
+                    },
+                    onOverwritePreset = { preset -> viewModel.overwriteUserPresetWithCurrent(preset) },
+                    onDuplicateAndTweakPreset = { preset -> viewModel.duplicateAndTweakPreset(preset) },
+                    onRenamePreset = { preset, newName -> viewModel.renameUserPreset(preset, newName) },
+                    onShareSpecificPresetQr = { preset ->
+                        qrTargetPreset = preset
+                        showShareQrDialog = true
+                    },
+                    onSharePresetJsonFile = { preset -> viewModel.sharePresetAsPixiJsonFile(preset) },
+                    onExportPreset = { name -> viewModel.saveCurrentAsPreset(name) },
+                    onExportPresetExternal = { name ->
+                        pendingExportName = name.ifBlank { "pixi_preset" }
+                        val fileName = "${pendingExportName.lowercase().replace(Regex("[^a-z0-9_-]"), "_")}.pixi.json"
+                        exportPresetLauncher.launch(fileName)
+                    },
+                    onImportPresetExternal = {
+                        importPresetLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                    },
+                    onDeletePreset = { id -> viewModel.deletePreset(id) },
+                    onShareQr = {
+                        qrTargetPreset = null
+                        showShareQrDialog = true
+                    },
+                    onScanQr = {
+                        viewModel.commandBus.setAiDrawerOpen(false)
+                        showQrScanner = true
+                    },
+                    onCatalogUrlChange = { url -> viewModel.updateCatalogUrl(url) },
+                    onRefreshCatalog = { viewModel.fetchRemoteLutCatalog() },
+                    onImportLocalCube = {
+                        importCubeLauncher.launch(arrayOf("*/*"))
+                    },
+                    onDownloadLut = { item -> viewModel.downloadAndActivateLut(item) },
+                    onDeleteLut = { item -> viewModel.deleteDownloadedLut(item) }
+                )
+            }
 
-            // ZONE 4: COLLAPSIBLE FIXED-HEIGHT MODULAR DOCK (ZERO LAYOUT SHIFT)
-            ModularDock(
-                state = state,
-                commandBus = viewModel.commandBus,
-                registeredAiTools = viewModel.registeredAiTools,
-                onSaveCustomPreset = { name, category, lockWb, lockEv ->
-                    viewModel.saveCurrentAsPreset(
-                        presetName = name,
-                        category = category,
-                        lockWhiteBalance = lockWb,
-                        lockExposureEv = lockEv
-                    )
-                },
-                onOverwritePreset = { preset -> viewModel.overwriteUserPresetWithCurrent(preset) },
-                onDuplicateAndTweakPreset = { preset -> viewModel.duplicateAndTweakPreset(preset) },
-                onRenamePreset = { preset, newName -> viewModel.renameUserPreset(preset, newName) },
-                onShareSpecificPresetQr = { preset ->
-                    qrTargetPreset = preset
-                    showShareQrDialog = true
-                },
-                onSharePresetJsonFile = { preset -> viewModel.sharePresetAsPixiJsonFile(preset) },
-                onExportPreset = { name -> viewModel.saveCurrentAsPreset(name) },
-                onExportPresetExternal = { name ->
-                    pendingExportName = name.ifBlank { "pixi_preset" }
-                    val fileName = "${pendingExportName.lowercase().replace(Regex("[^a-z0-9_-]"), "_")}.pixi.json"
-                    exportPresetLauncher.launch(fileName)
-                },
-                onImportPresetExternal = {
-                    importPresetLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                },
-                onDeletePreset = { id -> viewModel.deletePreset(id) },
-                onShareQr = {
-                    qrTargetPreset = null
-                    showShareQrDialog = true
-                },
-                onScanQr = {
-                    viewModel.commandBus.setAiDrawerOpen(false)
-                    showQrScanner = true
-                },
-                onCatalogUrlChange = { url -> viewModel.updateCatalogUrl(url) },
-                onRefreshCatalog = { viewModel.fetchRemoteLutCatalog() },
-                onDownloadLut = { item -> viewModel.downloadAndActivateLut(item) },
-                onDeleteLut = { item -> viewModel.deleteDownloadedLut(item) },
-                onSaveApiKey = { key -> viewModel.saveGeminiByokKey(key) },
-                onClearApiKey = { viewModel.clearGeminiByokKey() }
-            )
-
-            // ZONE 5: BOTTOM SHUTTER DECK
+            // ZONE 5: BOTTOM SHUTTER DECK (Clean Mode keeps centered Shutter only)
             BottomCaptureBar(
                 state = state,
                 onShutterClick = triggerShutterAction,
@@ -417,8 +534,32 @@ fun CameraScreen(
                     }
                 },
                 onSelectLens = { lens -> viewModel.commandBus.selectLens(lens) },
-                onResetCC = { viewModel.commandBus.resetAllCC() },
-                onToggleMode = { mode -> viewModel.commandBus.setCameraMode(mode) }
+                onSelectFocalSnap = { zoom -> viewModel.commandBus.selectFocalSnap(zoom) },
+                onToggleMode = { mode -> viewModel.commandBus.setCameraMode(mode) },
+                onUndoCC = { viewModel.commandBus.undoLastCC() },
+                onCompareHoldChanged = { bypass -> viewModel.commandBus.setCompareOriginal(bypass) },
+                modifier = Modifier.zIndex(20f)
+            )
+        }
+
+        // Full-Screen Machined System & Hardware Settings Modal Sheet
+        if (state.showSettingsModal) {
+            SettingsModalSheet(
+                state = state,
+                commandBus = viewModel.commandBus,
+                registeredAiTools = viewModel.registeredAiTools,
+                onImportLocalCube = {
+                    importCubeLauncher.launch(arrayOf("*/*"))
+                },
+                onImportPresetPack = {
+                    importPresetLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                },
+                onExportAllCustomPresets = { viewModel.exportAllCustomPresets() },
+                onExportFullBackup = { viewModel.exportFullBackup() },
+                onSaveApiKey = { key -> viewModel.saveGeminiByokKey(key) },
+                onClearApiKey = { viewModel.clearGeminiByokKey() },
+                onDismiss = { viewModel.commandBus.setSettingsModalOpen(false) },
+                modifier = Modifier.zIndex(40f)
             )
         }
 

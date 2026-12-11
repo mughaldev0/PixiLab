@@ -101,7 +101,7 @@ fun AiColoristDrawer(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "AI COLORIST // GEMINI 2.5",
+                    text = "AI Colorist · Gemini 2.5",
                     style = MaterialTheme.typography.labelMedium,
                     color = PixiPureWhite
                 )

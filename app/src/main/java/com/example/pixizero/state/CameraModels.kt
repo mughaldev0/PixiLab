@@ -26,8 +26,66 @@ enum class GridOverlayMode(val label: String) {
     RULE_OF_THIRDS("3x3"),
     GOLDEN_RATIO("PHI"),
     ANAMORPHIC_239("2.39:1"),
+    CROSSHAIR("XHAIR"),
+    SAFE_AREA_90("90%"),
     ASPECT_4_3("4:3"),
     ASPECT_1_1("1:1")
+}
+
+@Serializable
+enum class FlashTorchMode(val label: String, val shortLabel: String) {
+    OFF("OFF", "OFF"),
+    AUTO("AUTO", "AUTO"),
+    ON("ON (FLASH)", "FLASH"),
+    TORCH("TORCH (LED)", "TORCH")
+}
+
+@Serializable
+enum class SelfTimerOption(val seconds: Int, val label: String) {
+    OFF(0, "OFF"),
+    SEC_3(3, "3s"),
+    SEC_5(5, "5s"),
+    SEC_10(10, "10s")
+}
+
+@Serializable
+enum class CaptureAspectRatio(val label: String, val ratio: Float) {
+    RATIO_4_3("4:3", 4f / 3f),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_1_1("1:1", 1f)
+}
+
+@Serializable
+enum class VolumeKeyAction(val label: String) {
+    SHUTTER("SHUTTER"),
+    ZOOM("ZOOM"),
+    EV_BIAS("EV ±"),
+    PRESET_CYCLE("PRESET")
+}
+
+@Serializable
+enum class DriveMode(val label: String, val shortLabel: String) {
+    SINGLE("SINGLE", "1x"),
+    BURST_3("BURST 3x", "3x"),
+    AEB_3("AEB ±1EV", "AEB")
+}
+
+@Serializable
+enum class JpegQualityPreset(val quality: Int, val label: String) {
+    FAST_85(85, "85%"),
+    HIGH_92(92, "92%"),
+    PRO_96(96, "96%"),
+    ARCHIVAL_100(100, "100%")
+}
+
+enum class QuickCcMacro(val label: String, val description: String) {
+    CINEMA_S_CURVE("S-CURVE", "Balanced theatrical shadow & highlight contrast"),
+    MATTE_FADE("MATTE", "Lifted organic film black point fade"),
+    PUNCH_CLARITY("CLARITY", "Crisp midtone texture & micro-contrast"),
+    WARM_HALATION("HALATION", "Warm cinema highlight bloom & soft grain"),
+    TEAL_AMBER("T&O SPLIT", "Blockbuster teal shadows + amber highlights"),
+    NOIR_BW("NOIR B&W", "High-contrast monochrome silver-gelatin"),
+    FLAT_LOG("FLAT LOG", "Wide dynamic range low-contrast base")
 }
 
 @Serializable
@@ -53,10 +111,10 @@ enum class LensOption(val label: String, val zoomRatio: Float, val isFront: Bool
 
 enum class DockTab(val label: String) {
     OPTICS("OPTICS"),
+    CC_STACK("CC STACK"),
     PRESETS("PRESETS"),
-    CC_STACK("CC"),
-    LUT_VAULT("LUTS"),
-    SETTINGS("SYS")
+    LUT_VAULT("LUT VAULT"),
+    CAPTURE("CAPTURE")
 }
 
 enum class OpticsParameter(val label: String) {
@@ -72,6 +130,20 @@ enum class ToneCurveChannel(val label: String) {
     RED("R"),
     GREEN("G"),
     BLUE("B")
+}
+
+@Serializable
+enum class ExposureMeteringMode(val label: String, val shortLabel: String) {
+    MATRIX("Matrix", "MAT"),
+    CENTER_WEIGHTED("Center", "CTR"),
+    SPOT("Spot", "SPT")
+}
+
+@Serializable
+enum class HistogramDisplayMode(val label: String) {
+    RGB("RGB"),
+    LUMA("LUMA"),
+    MINIMIZED("MIN")
 }
 
 @Serializable
@@ -115,6 +187,10 @@ object CCParamKeys {
     const val CONTRAST = "contrast"       // -1.0 .. +1.0
     const val HIGHLIGHTS = "highlights"   // -1.0 .. +1.0
     const val SHADOWS = "shadows"         // -1.0 .. +1.0
+    const val FADE = "fade"               // 0.0 .. 1.0 (matte black point lift)
+    const val CLARITY = "clarity"         // -1.0 .. +1.0 (micro-contrast)
+    const val SHARPNESS = "sharpness"     // 0.0 .. 1.0 (unsharp edge detail)
+    const val NOISE_REDUCTION = "noiseReduction" // 0.0 .. 1.0 (edge-preserving smooth)
 
     // 5-Point RGB Tone Curve Y-values (X fixed at 0.0, 0.25, 0.5, 0.75, 1.0)
     const val CURVE_M0 = "curve_m0"; const val CURVE_M1 = "curve_m1"; const val CURVE_M2 = "curve_m2"; const val CURVE_M3 = "curve_m3"; const val CURVE_M4 = "curve_m4"
@@ -175,7 +251,11 @@ object DefaultCCLayers {
                 CCParamKeys.EXPOSURE to 0.0f,
                 CCParamKeys.CONTRAST to 0.0f,
                 CCParamKeys.HIGHLIGHTS to 0.0f,
-                CCParamKeys.SHADOWS to 0.0f
+                CCParamKeys.SHADOWS to 0.0f,
+                CCParamKeys.FADE to 0.0f,
+                CCParamKeys.CLARITY to 0.0f,
+                CCParamKeys.SHARPNESS to 0.0f,
+                CCParamKeys.NOISE_REDUCTION to 0.0f
             )
         ),
         CCLayer(
@@ -239,6 +319,7 @@ enum class PresetCategory(val label: String) {
     NIGHT_NEON("NIGHT / NEON"),
     PORTRAIT("PORTRAIT"),
     STREET("STREET"),
+    LANDSCAPE("LANDSCAPE"),
     NIGHT("NIGHT");
 
     companion object {
@@ -247,6 +328,7 @@ enum class PresetCategory(val label: String) {
             CINEMA,
             PORTRAIT,
             STREET,
+            LANDSCAPE,
             NIGHT
         )
     }
@@ -254,24 +336,124 @@ enum class PresetCategory(val label: String) {
 
 enum class PresetFilterCategory(val label: String) {
     ALL("ALL"),
+    FAVORITES("★ FAVS"),
     MY_PRESETS("MY PRESETS"),
     CINEMA("CINEMA"),
-    FILM_STOCK("FILM STOCK"),
-    NOIR_BW("NOIR / B&W"),
-    NIGHT_NEON("NIGHT / NEON");
+    FILM_STOCK("FILM"),
+    PORTRAIT("PORTRAIT"),
+    STREET("STREET"),
+    LANDSCAPE("LANDSCAPE"),
+    NOIR_BW("B&W"),
+    NIGHT_NEON("NIGHT");
 
-    fun matches(preset: PixiPreset): Boolean = when (this) {
+    fun matches(preset: PixiPreset, favoriteIds: Set<String> = emptySet()): Boolean = when (this) {
         ALL -> true
+        FAVORITES -> preset.id in favoriteIds
         MY_PRESETS -> !preset.isFactory
         CINEMA -> preset.category == PresetCategory.CINEMA
-        FILM_STOCK -> preset.category == PresetCategory.FILM_STOCK ||
-            preset.category == PresetCategory.PORTRAIT ||
-            preset.category == PresetCategory.STREET
+        FILM_STOCK -> preset.category == PresetCategory.FILM_STOCK
+        PORTRAIT -> preset.category == PresetCategory.PORTRAIT
+        STREET -> preset.category == PresetCategory.STREET
+        LANDSCAPE -> preset.category == PresetCategory.LANDSCAPE || preset.id in LANDSCAPE_CURATED_IDS
         NOIR_BW -> preset.category == PresetCategory.NOIR_BW
         NIGHT_NEON -> preset.category == PresetCategory.NIGHT_NEON ||
             preset.category == PresetCategory.NIGHT
     }
+
+    companion object {
+        private val LANDSCAPE_CURATED_IDS = setOf(
+            "factory_film_fuji_velvia_50",
+            "factory_film_kodak_ektar_100",
+            "factory_film_kodachrome_64",
+            "factory_cinema_dune_desert_matte",
+            "factory_cinema_oppenheimer_imax",
+            "factory_cinema_deakins_natural",
+            "factory_noir_infrared_foliage",
+            "factory_portrait_natural_daylight"
+        )
+    }
 }
+
+@Serializable
+enum class PresetBlendMode(val shaderCode: Int, val label: String, val shortLabel: String) {
+    NORMAL(0, "NORMAL", "NRM"),
+    MULTIPLY(1, "MULTIPLY", "MUL"),
+    SCREEN(2, "SCREEN", "SCR"),
+    OVERLAY(3, "OVERLAY", "OVR"),
+    SOFT_LIGHT(4, "SOFT LIGHT", "SFT"),
+    COLOR(5, "COLOR", "CLR"),
+    LUMINOSITY(6, "LUMINOSITY", "LUM");
+
+    companion object {
+        fun fromNameFlexible(raw: String?): PresetBlendMode {
+            val key = raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_') ?: return NORMAL
+            return entries.firstOrNull {
+                it.name == key || it.label.replace(' ', '_') == key || it.shortLabel == key
+            } ?: NORMAL
+        }
+    }
+}
+
+@Serializable
+enum class PresetInnerModule(val label: String, val shortLabel: String) {
+    TONE("Tone & Exposure", "TONE"),
+    CURVE("RGB Tone Curve", "CURVE"),
+    COLOR("Color & Split Toning", "COLOR"),
+    OPTICS("Cinema Optics", "OPTICS"),
+    LUT("3D LUT Lookup", "LUT");
+
+    companion object {
+        val ALL: Set<PresetInnerModule> = entries.toSet()
+
+        fun fromNameFlexible(raw: String?): PresetInnerModule? {
+            val key = raw?.trim()?.uppercase() ?: return null
+            return when {
+                key == "TONE" || key.contains("EXPOSURE") || key.contains("CONTRAST") -> TONE
+                key == "CURVE" || key.contains("RGB_CURVE") || key.contains("TONE_CURVE") -> CURVE
+                key == "COLOR" || key.contains("SPLIT") || key.contains("TINT") -> COLOR
+                key == "OPTICS" || key.contains("HALATION") || key.contains("GRAIN") || key.contains("VIGNETTE") -> OPTICS
+                key == "LUT" || key.contains("3D") -> LUT
+                else -> null
+            }
+        }
+    }
+}
+
+@Serializable
+data class StackedPresetLayer(
+    val instanceId: String,
+    val presetId: String,
+    val presetName: String,
+    val category: PresetCategory,
+    val sourcePreset: PixiPreset,
+    val enabled: Boolean = true,
+    val opacity: Float = 1.0f,
+    val blendMode: PresetBlendMode = PresetBlendMode.NORMAL,
+    val enabledModules: Set<PresetInnerModule> = PresetInnerModule.ALL,
+    val paramOverrides: Map<String, Float> = emptyMap(),
+    val lutIntensityOverride: Float? = null
+) {
+    fun effectiveParam(layerType: CCLayerType, key: String, default: Float = 0f): Float {
+        paramOverrides[key]?.let { return it }
+        return sourcePreset.layers.firstOrNull { it.type == layerType }?.param(key, default) ?: default
+    }
+
+    fun effectiveLutIntensity(): Float {
+        lutIntensityOverride?.let { return it.coerceIn(0f, 1f) }
+        val base = sourcePreset.layers.firstOrNull { it.type == CCLayerType.LUT_3D }
+            ?.param(CCParamKeys.LUT_INTENSITY, 0.85f) ?: 0.85f
+        return base.coerceIn(0f, 1f)
+    }
+}
+
+data class LutSlotBinding(
+    val slotIndex: Int, // 0, 1, or 2
+    val lutId: String,
+    val lutName: String,
+    val localPath: String? = null,
+    val intensity: Float = 0.85f,
+    val blendMode: PresetBlendMode = PresetBlendMode.NORMAL
+)
 
 @Serializable
 data class PixiPreset(
@@ -285,6 +467,7 @@ data class PixiPreset(
     val category: PresetCategory = PresetCategory.CUSTOM,
     val isFactory: Boolean = false,
     val description: String = "",
+    val recipeSummary: String? = null,
     val lockedWhiteBalanceKelvin: Int? = null,
     val lockedExposureEv: Float? = null,
     val previewShadowHex: Long = 0xFF14181F,
@@ -297,6 +480,16 @@ data class PixiPresetPack(
     val packName: String = "PIXI ZERO Preset Pack",
     val version: Int = 1,
     val presets: List<PixiPreset> = emptyList()
+)
+
+@Serializable
+data class PixiFullBackup(
+    val format: String = "pixi_zero_full_backup",
+    val version: Int = 2,
+    val exportedAtEpochMs: Long = 0L,
+    val customPresets: List<PixiPreset> = emptyList(),
+    val memorySlots: List<MemorySlotData> = emptyList(),
+    val favoritePresetIds: List<String> = emptyList()
 )
 
 @Serializable
@@ -427,42 +620,82 @@ data class CameraState(
     val anamorphicDesqueeze: AnamorphicDesqueeze = AnamorphicDesqueeze.NONE,
     val showFalseColor: Boolean = false,
     val showHistogram: Boolean = true,
-    val showPeakingZebra: Boolean = false,
+    val histogramMode: HistogramDisplayMode = HistogramDisplayMode.RGB,
+    val meteringMode: ExposureMeteringMode = ExposureMeteringMode.MATRIX,
+    val showFocusPeaking: Boolean = false,
+    val showExposureZebras: Boolean = false,
     val showHorizonLevel: Boolean = true,
     val showAiDrawer: Boolean = false,
+    val showSettingsModal: Boolean = false,
     val aiBusy: Boolean = false,
     val aiLogs: List<AiActionLogEntry> = emptyList(),
     val aiLastNote: String? = null,
     val cameraMode: CameraMode = CameraMode.PHOTO,
     val videoResolution: VideoResolution = VideoResolution.HD_1080P,
     val videoFrameRate: VideoFrameRate = VideoFrameRate.FPS_60,
+    val captureAspectRatio: CaptureAspectRatio = CaptureAspectRatio.RATIO_4_3,
+    val flashTorchMode: FlashTorchMode = FlashTorchMode.OFF,
+    val selfTimer: SelfTimerOption = SelfTimerOption.OFF,
+    val timerCountdownRemaining: Int? = null,
+    val driveMode: DriveMode = DriveMode.SINGLE,
+    val volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SHUTTER,
+    val jpegQuality: JpegQualityPreset = JpegQualityPreset.PRO_96,
+    val mirrorFrontCamera: Boolean = true,
+    val frontSensorBoostEnabled: Boolean = true,
+    val keepScreenAwake: Boolean = true,
+    val maxScreenBrightness: Boolean = false,
+    val swipePresetsEnabled: Boolean = true,
+    val doubleTapFlipLens: Boolean = true,
+    val showQuickAccessRail: Boolean = true,
+    val showCenterCrosshair: Boolean = false,
+    val showSafeAreaGuide: Boolean = false,
+    val cleanViewfinderMode: Boolean = false,
+    val aeAfLocked: Boolean = false,
+    val shutterSoundEnabled: Boolean = true,
+    val hapticsEnabled: Boolean = true,
     val dualSaveEnabled: Boolean = true,
     val archivalFrameStampEnabled: Boolean = false,
     val activeLens: LensOption = LensOption.WIDE,
     val activeDockTab: DockTab = DockTab.OPTICS,
     val isDockExpanded: Boolean = true,
+    val isPresetInspectorOpen: Boolean = false,
     val activeMemorySlot: Int? = null,
     val memorySlots: Map<Int, MemorySlotData> = emptyMap(),
     val isRecording: Boolean = false,
     val recordingSeconds: Long = 0L,
     val isCapturingPhoto: Boolean = false,
+    val shutterFlashToken: Long = 0L,
     val lastCapturedMedia: CapturedMedia? = null,
     val capturedHistory: List<CapturedMedia> = emptyList(),
     val telemetry: TelemetryState = TelemetryState(),
     val lutCatalog: List<LutItem> = emptyList(),
+    val lutSearchQuery: String = "",
+    val selectedLutCategory: String = "All",
     val catalogUrl: String = DEFAULT_GITHUB_CATALOG_URL,
     val isCatalogLoading: Boolean = false,
     val catalogStatusMessage: String? = null,
     val savedPresets: List<PixiPreset> = emptyList(),
-    val activePresetId: String? = null,
+    val favoritePresetIds: Set<String> = emptySet(),
+    val recentPresetIds: List<String> = emptyList(),
+    val presetSearchQuery: String = "",
+    val activePresetId: String? = NONE_PRESET_ID,
+    val presetStack: List<StackedPresetLayer> = emptyList(),
+    val soloPresetLayerId: String? = null,
+    val activeLutBindings: List<LutSlotBinding> = emptyList(),
+    val showPresetStackDrawer: Boolean = false,
     val selectedPresetFilter: PresetFilterCategory = PresetFilterCategory.ALL,
+    val loupeEnabled: Boolean = false,
+    val loupeCenterX: Float = 0.5f,
+    val loupeCenterY: Float = 0.5f,
+    val canUndoCC: Boolean = false,
     val geminiApiKeySaved: Boolean = false,
     val geminiApiKeyMasked: String = "",
     val statusBanner: String? = null
 ) {
     companion object {
+        const val NONE_PRESET_ID = "factory_00_none_original"
         const val DEFAULT_GITHUB_CATALOG_URL =
-            "https://raw.githubusercontent.com/monoproxy/m-mode-luts/main/catalog.json"
+            "https://raw.githubusercontent.com/YahiaAngelo/Film-Luts/main/luts.json"
     }
 }
 

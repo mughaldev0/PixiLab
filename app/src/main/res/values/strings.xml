@@ -26,4 +26,25 @@
     <string name="cd_expand_dock_panel">Open bottom control panel</string>
     <string name="cd_import_preset_pack">Import preset or preset pack file</string>
     <string name="cd_preset_actions_menu">Open preset management menu</string>
+    <string name="cd_back_to_presets">Back to visual preset grid</string>
+    <string name="cd_flash_torch_toggle">Cycle flash and LED torch mode</string>
+    <string name="cd_self_timer_toggle">Cycle self-timer countdown</string>
+    <string name="cd_cancel_timer">Cancel self-timer countdown</string>
+    <string name="cd_import_local_cube">Import local .cube 3D LUT file</string>
+    <string name="cd_drive_mode_toggle">Cycle capture drive mode</string>
+    <string name="cd_clean_view_toggle">Toggle clean full-bleed viewfinder</string>
+    <string name="cd_ae_af_lock">Toggle exposure and white balance lock</string>
+    <string name="cd_prev_preset">Apply previous preset</string>
+    <string name="cd_next_preset">Apply next preset</string>
+    <string name="cd_undo_cc">Undo last color adjustment</string>
+    <string name="cd_favorite_preset">Toggle favorite preset star</string>
+    <string name="cd_focus_peaking_toggle">Toggle focus peaking highlight overlay</string>
+    <string name="cd_exposure_zebras_toggle">Toggle highlight exposure zebra stripes</string>
+    <string name="cd_instant_none_clear">Reset all active presets, CC layers, and LUTs</string>
+    <string name="cd_split_wipe_toggle">Toggle split-screen RAW and graded comparison</string>
+    <string name="cd_close_settings">Close system settings</string>
+    <string name="cd_clear_cc_layers">Clear all color correction layers</string>
+    <string name="cd_clear_lut_none">Clear active 3D LUT</string>
+    <string name="cd_metering_mode_toggle">Cycle exposure metering mode</string>
+    <string name="cd_histogram_mode_toggle">Cycle histogram display mode</string>
 </resources>

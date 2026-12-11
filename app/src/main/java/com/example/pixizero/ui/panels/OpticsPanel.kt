@@ -11,10 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,12 +30,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.pixizero.state.CCLayerType
+import com.example.pixizero.state.CCParamKeys
 import com.example.pixizero.state.CameraCommandBus
 import com.example.pixizero.state.CameraState
-import com.example.pixizero.state.OpticsParameter
+import com.example.pixizero.state.DefaultCCLayers
+import com.example.pixizero.state.ExposureMeteringMode
 import com.example.pixizero.state.formatShutterSpeed
 import com.example.ui.theme.PixiBorderHairline
 import com.example.ui.theme.PixiBorderStrong
@@ -63,9 +72,16 @@ private val SHUTTER_STOPS_NS = listOf(
 )
 
 /**
- * Tab 1 — OPTICS (Manual Camera2 Controls).
- * Custom Compose Canvas tick-mark ruler dials for EV, ISO, SHUTTER, FOCUS, and WB.
- * Double-tapping any ruler dial resets that parameter to its default/Auto state.
+ * Tab 1 — OPTICS (Vertical Scrollable Pro Manual & Tonal Detail Workspace).
+ * Unified vertical stack containing:
+ * 1. Exposure Metering Mode (`Matrix`, `Center`, `Spot`)
+ * 2. Exposure Compensation (`EV`: -3.0 to +3.0)
+ * 3. Sensor Sensitivity (`ISO`: Auto + 50..6400)
+ * 4. Shutter Speed (`S`: Auto + 1/8000s..1s)
+ * 5. Optical Focus (`AF / MF` + Diopter ruler + Focus Peaking shortcut)
+ * 6. White Balance (`Auto` + Kelvin 2500K–8500K + Green/Magenta Tint -50..+50)
+ * 7. Dynamic Range & Tonal Detail (Live single-pass GPU shader controls:
+ *    Highlights, Shadows, Contrast, Blacks/Fade, Clarity, Vibrance, Saturation, Sharpness, Noise Reduction)
  */
 @Composable
 fun OpticsPanel(
@@ -74,157 +90,375 @@ fun OpticsPanel(
     modifier: Modifier = Modifier
 ) {
     val optics = state.optics
-    val selected = state.selectedOpticsParam
+    val toneLayer = state.ccLayers.firstOrNull { it.type == CCLayerType.TONE_EXPOSURE }
+    val colorLayer = state.ccLayers.firstOrNull { it.type == CCLayerType.COLOR_SPLIT_TONE }
+    val toneLayerId = toneLayer?.id ?: DefaultCCLayers.ID_TONE
+    val colorLayerId = colorLayer?.id ?: DefaultCCLayers.ID_COLOR
+
+    fun updateToneParam(key: String, value: Float) {
+        if (toneLayer != null && !toneLayer.enabled) {
+            commandBus.toggleCCLayer(toneLayer.id, true)
+        }
+        commandBus.updateCCLayerParam(toneLayerId, key, value)
+    }
+
+    fun updateColorParam(key: String, value: Float) {
+        if (colorLayer != null && !colorLayer.enabled) {
+            commandBus.toggleCCLayer(colorLayer.id, true)
+        }
+        commandBus.updateCCLayerParam(colorLayerId, key, value)
+    }
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("optics_vertical_workspace"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Parameter selector strip
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        // 1. Exposure Metering Mode Selector (Matrix / Center / Spot)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(3.dp))
+                .background(PixiPitchBlack)
+                .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            OpticsParameter.entries.forEach { param ->
-                val isSelected = param == selected
-                val valueSummary = when (param) {
-                    OpticsParameter.EV -> String.format("%+.1f", optics.exposureEv)
-                    OpticsParameter.ISO -> if (optics.autoIso) "AUTO" else optics.iso.toString()
-                    OpticsParameter.SHUTTER -> if (optics.autoShutter) "AUTO" else formatShutterSpeed(optics.shutterSpeedNs)
-                    OpticsParameter.FOCUS -> if (!optics.manualFocus) "AF" else String.format("%.1fD", optics.focusDistanceDiopters)
-                    OpticsParameter.WB -> if (optics.autoWhiteBalance) "AWB" else "${optics.whiteBalanceKelvin}K"
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(if (isSelected) PixiPureWhite else PixiObsidianElevated)
-                        .border(
-                            1.dp,
-                            if (isSelected) PixiPureWhite else PixiBorderHairline,
-                            RoundedCornerShape(3.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "EXPOSURE METERING",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PixiSecondarySilver
+                )
+                Text(
+                    text = state.meteringMode.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PixiPureWhite
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ExposureMeteringMode.entries.forEach { mode ->
+                    val active = state.meteringMode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (active) PixiPureWhite else PixiObsidianElevated)
+                            .border(
+                                1.dp,
+                                if (active) PixiPureWhite else PixiBorderHairline,
+                                RoundedCornerShape(3.dp)
+                            )
+                            .testTag("optics_metering_${mode.name.lowercase()}")
+                            .clickable { commandBus.setExposureMeteringMode(mode) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = mode.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) PixiPitchBlack else PixiPureWhite
                         )
-                        .testTag("optics_param_${param.name.lowercase()}")
-                        .clickable { commandBus.selectOpticsParameter(param) }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    }
+                }
+            }
+        }
+
+        // 2. Exposure Compensation (EV)
+        OpticsRulerSection(
+            title = "EXPOSURE BIAS (EV)",
+            valueLabel = String.format("%+.1f EV", optics.exposureEv),
+            isAuto = abs(optics.exposureEv) < 0.05f,
+            autoLabel = "0.0",
+            hapticsEnabled = state.hapticsEnabled,
+            testTagPrefix = "optics_ev",
+            onToggleAuto = { commandBus.setExposure(0f) },
+            normalizedValue = (optics.exposureEv + 3f) / 6f,
+            onResetDoubleTap = { commandBus.setExposure(0f) },
+            onNormalizedChange = { norm ->
+                val ev = ((norm * 6f - 3f) * 10f).roundToInt() / 10f
+                commandBus.setExposure(ev)
+            }
+        )
+
+        // 3. Sensor Sensitivity (ISO)
+        val isoIdx = ISO_STOPS.indexOfFirst { it >= optics.iso }.takeIf { it >= 0 } ?: 5
+        OpticsRulerSection(
+            title = "SENSOR ISO",
+            valueLabel = if (optics.autoIso) "Auto (${state.telemetry.liveIso})" else "ISO ${optics.iso}",
+            isAuto = optics.autoIso,
+            autoLabel = "AUTO",
+            hapticsEnabled = state.hapticsEnabled,
+            testTagPrefix = "optics_iso",
+            onToggleAuto = {
+                if (optics.autoIso) commandBus.setIso(optics.iso) else commandBus.setIso(null)
+            },
+            normalizedValue = isoIdx.toFloat() / ISO_STOPS.lastIndex.toFloat(),
+            onResetDoubleTap = { commandBus.setIso(null) },
+            onNormalizedChange = { norm ->
+                val stopIdx = (norm * ISO_STOPS.lastIndex).roundToInt().coerceIn(0, ISO_STOPS.lastIndex)
+                commandBus.setIso(ISO_STOPS[stopIdx])
+            }
+        )
+
+        // 4. Shutter Speed (S)
+        val shutterIdx = SHUTTER_STOPS_NS.indexOfFirst { it >= optics.shutterSpeedNs }.takeIf { it >= 0 } ?: 6
+        OpticsRulerSection(
+            title = "SHUTTER SPEED",
+            valueLabel = if (optics.autoShutter) {
+                "Auto (${formatShutterSpeed(state.telemetry.liveShutterNs)})"
+            } else {
+                formatShutterSpeed(optics.shutterSpeedNs)
+            },
+            isAuto = optics.autoShutter,
+            autoLabel = "AUTO",
+            hapticsEnabled = state.hapticsEnabled,
+            testTagPrefix = "optics_shutter",
+            onToggleAuto = {
+                if (optics.autoShutter) commandBus.setShutterSpeed(optics.shutterSpeedNs)
+                else commandBus.setShutterSpeed(null)
+            },
+            normalizedValue = shutterIdx.toFloat() / SHUTTER_STOPS_NS.lastIndex.toFloat(),
+            onResetDoubleTap = { commandBus.setShutterSpeed(null) },
+            onNormalizedChange = { norm ->
+                val stopIdx = (norm * SHUTTER_STOPS_NS.lastIndex).roundToInt().coerceIn(0, SHUTTER_STOPS_NS.lastIndex)
+                commandBus.setShutterSpeed(SHUTTER_STOPS_NS[stopIdx])
+            }
+        )
+
+        // 5. Optical Focus (AF / MF + Diopter + Focus Peaking shortcut)
+        OpticsRulerSection(
+            title = "OPTICAL FOCUS (INF ↔ MACRO)",
+            valueLabel = if (!optics.manualFocus) "AF Continuous" else String.format("MF %.2f D", optics.focusDistanceDiopters),
+            isAuto = !optics.manualFocus,
+            autoLabel = "AF",
+            hapticsEnabled = state.hapticsEnabled,
+            testTagPrefix = "optics_focus",
+            secondaryActionLabel = "PEAK",
+            secondaryActionActive = state.showFocusPeaking,
+            onSecondaryAction = { commandBus.toggleFocusPeaking() },
+            onToggleAuto = {
+                if (optics.manualFocus) commandBus.setFocusDistance(null)
+                else commandBus.setFocusDistance(optics.focusDistanceDiopters)
+            },
+            normalizedValue = (optics.focusDistanceDiopters / 10f).coerceIn(0f, 1f),
+            onResetDoubleTap = { commandBus.setFocusDistance(null) },
+            onNormalizedChange = { norm ->
+                val diopters = ((norm * 10f) * 20f).roundToInt() / 20f
+                commandBus.setFocusDistance(diopters)
+            }
+        )
+
+        // 6. White Balance (Kelvin 2500K–8500K + Green/Magenta Tint -50..+50)
+        val tintValue = colorLayer?.param(CCParamKeys.TINT, 0f) ?: 0f
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(3.dp))
+                .background(PixiPitchBlack)
+                .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "WHITE BALANCE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = PixiSecondarySilver
+                    )
+                    Text(
+                        text = if (optics.autoWhiteBalance) {
+                            "Auto (${optics.whiteBalanceKelvin}K)"
+                        } else {
+                            "${optics.whiteBalanceKelvin}K"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = PixiPureWhite
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (optics.autoWhiteBalance) PixiPureWhite else PixiObsidianElevated)
+                        .border(1.dp, PixiBorderStrong, RoundedCornerShape(3.dp))
+                        .testTag("optics_wb_auto_toggle")
+                        .clickable {
+                            if (optics.autoWhiteBalance) commandBus.setWhiteBalance(optics.whiteBalanceKelvin)
+                            else commandBus.setWhiteBalance(null)
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = param.label,
+                        text = "AWB",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) PixiPitchBlack else PixiSecondarySilver
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = valueSummary,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isSelected) PixiPitchBlack else PixiPureWhite
+                        color = if (optics.autoWhiteBalance) PixiPitchBlack else PixiPureWhite
                     )
                 }
             }
+
+            TactileRulerScrubber(
+                normalizedValue = ((optics.whiteBalanceKelvin - 2500f) / 6000f).coerceIn(0f, 1f),
+                hapticsEnabled = state.hapticsEnabled,
+                testTag = "optics_wb_ruler",
+                onResetDoubleTap = { commandBus.setWhiteBalance(null) },
+                onNormalizedChange = { norm ->
+                    val kelvin = (2500 + (norm * 6000f / 50f).roundToInt() * 50).coerceIn(2500, 8500)
+                    commandBus.setWhiteBalance(kelvin)
+                }
+            )
+
+            MachinedTickSlider(
+                label = "TINT (GREEN ↔ MAGENTA)",
+                value = tintValue,
+                defaultValue = 0f,
+                range = -1f..1f,
+                valueText = String.format("%+d", (tintValue * 50f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateColorParam(CCParamKeys.TINT, it) }
+            )
         }
 
-        when (selected) {
-            OpticsParameter.EV -> {
-                OpticsRulerSection(
-                    title = "EXPOSURE BIAS (EV) • 2x TAP RESET",
-                    valueLabel = String.format("%+.1f EV", optics.exposureEv),
-                    isAuto = abs(optics.exposureEv) < 0.05f,
-                    autoLabel = "0.0",
-                    onToggleAuto = { commandBus.setExposure(0f) },
-                    normalizedValue = (optics.exposureEv + 3f) / 6f,
-                    onResetDoubleTap = { commandBus.setExposure(0f) },
-                    onNormalizedChange = { norm ->
-                        val ev = ((norm * 6f - 3f) * 10f).roundToInt() / 10f
-                        commandBus.setExposure(ev)
-                    }
+        // 7. Dynamic Range & Tonal Detail (Live Single-Pass GPU Shader Sliders)
+        val highlights = toneLayer?.param(CCParamKeys.HIGHLIGHTS, 0f) ?: 0f
+        val shadows = toneLayer?.param(CCParamKeys.SHADOWS, 0f) ?: 0f
+        val contrast = toneLayer?.param(CCParamKeys.CONTRAST, 0f) ?: 0f
+        val fade = toneLayer?.param(CCParamKeys.FADE, 0f) ?: 0f
+        val clarity = toneLayer?.param(CCParamKeys.CLARITY, 0f) ?: 0f
+        val sharpness = toneLayer?.param(CCParamKeys.SHARPNESS, 0f) ?: 0f
+        val noiseReduction = toneLayer?.param(CCParamKeys.NOISE_REDUCTION, 0f) ?: 0f
+        val vibrance = colorLayer?.param(CCParamKeys.VIBRANCE, 0f) ?: 0f
+        val saturation = colorLayer?.param(CCParamKeys.SATURATION, 0f) ?: 0f
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(3.dp))
+                .background(PixiPitchBlack)
+                .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .testTag("optics_dynamic_range_card"),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "DYNAMIC RANGE & DETAIL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PixiPureWhite
+                )
+                Text(
+                    text = "2x tap slider to reset",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = PixiSecondarySilver
                 )
             }
 
-            OpticsParameter.ISO -> {
-                val idx = ISO_STOPS.indexOfFirst { it >= optics.iso }.takeIf { it >= 0 } ?: 5
-                OpticsRulerSection(
-                    title = "SENSOR ISO • 2x TAP AUTO",
-                    valueLabel = if (optics.autoIso) "AUTO (${state.telemetry.liveIso})" else "ISO ${optics.iso}",
-                    isAuto = optics.autoIso,
-                    autoLabel = "AUTO",
-                    onToggleAuto = {
-                        if (optics.autoIso) commandBus.setIso(optics.iso) else commandBus.setIso(null)
-                    },
-                    normalizedValue = idx.toFloat() / ISO_STOPS.lastIndex.toFloat(),
-                    onResetDoubleTap = { commandBus.setIso(null) },
-                    onNormalizedChange = { norm ->
-                        val stopIdx = (norm * ISO_STOPS.lastIndex).roundToInt().coerceIn(0, ISO_STOPS.lastIndex)
-                        commandBus.setIso(ISO_STOPS[stopIdx])
-                    }
-                )
-            }
+            HorizontalDivider(thickness = 1.dp, color = PixiBorderHairline)
 
-            OpticsParameter.SHUTTER -> {
-                val idx = SHUTTER_STOPS_NS.indexOfFirst { it >= optics.shutterSpeedNs }.takeIf { it >= 0 } ?: 6
-                OpticsRulerSection(
-                    title = "SHUTTER SPEED • 2x TAP AUTO",
-                    valueLabel = if (optics.autoShutter) {
-                        "AUTO (${formatShutterSpeed(state.telemetry.liveShutterNs)})"
-                    } else {
-                        formatShutterSpeed(optics.shutterSpeedNs)
-                    },
-                    isAuto = optics.autoShutter,
-                    autoLabel = "AUTO",
-                    onToggleAuto = {
-                        if (optics.autoShutter) commandBus.setShutterSpeed(optics.shutterSpeedNs)
-                        else commandBus.setShutterSpeed(null)
-                    },
-                    normalizedValue = idx.toFloat() / SHUTTER_STOPS_NS.lastIndex.toFloat(),
-                    onResetDoubleTap = { commandBus.setShutterSpeed(null) },
-                    onNormalizedChange = { norm ->
-                        val stopIdx = (norm * SHUTTER_STOPS_NS.lastIndex).roundToInt().coerceIn(0, SHUTTER_STOPS_NS.lastIndex)
-                        commandBus.setShutterSpeed(SHUTTER_STOPS_NS[stopIdx])
-                    }
-                )
-            }
-
-            OpticsParameter.FOCUS -> {
-                OpticsRulerSection(
-                    title = "OPTICAL FOCUS (INF ↔ MACRO) • 2x TAP AF",
-                    valueLabel = if (!optics.manualFocus) "AF-C LOCK" else String.format("MF %.2f DIOPTERS", optics.focusDistanceDiopters),
-                    isAuto = !optics.manualFocus,
-                    autoLabel = "AF",
-                    onToggleAuto = {
-                        if (optics.manualFocus) commandBus.setFocusDistance(null)
-                        else commandBus.setFocusDistance(optics.focusDistanceDiopters)
-                    },
-                    normalizedValue = (optics.focusDistanceDiopters / 10f).coerceIn(0f, 1f),
-                    onResetDoubleTap = { commandBus.setFocusDistance(null) },
-                    onNormalizedChange = { norm ->
-                        val diopters = ((norm * 10f) * 20f).roundToInt() / 20f
-                        commandBus.setFocusDistance(diopters)
-                    }
-                )
-            }
-
-            OpticsParameter.WB -> {
-                OpticsRulerSection(
-                    title = "WHITE BALANCE KELVIN • 2x TAP AWB",
-                    valueLabel = if (optics.autoWhiteBalance) "AWB (${optics.whiteBalanceKelvin}K)" else "${optics.whiteBalanceKelvin}K",
-                    isAuto = optics.autoWhiteBalance,
-                    autoLabel = "AWB",
-                    onToggleAuto = {
-                        if (optics.autoWhiteBalance) commandBus.setWhiteBalance(optics.whiteBalanceKelvin)
-                        else commandBus.setWhiteBalance(null)
-                    },
-                    normalizedValue = ((optics.whiteBalanceKelvin - 2500f) / 6000f).coerceIn(0f, 1f),
-                    onResetDoubleTap = { commandBus.setWhiteBalance(null) },
-                    onNormalizedChange = { norm ->
-                        val kelvin = (2500 + (norm * 6000f / 50f).roundToInt() * 50).coerceIn(2500, 8500)
-                        commandBus.setWhiteBalance(kelvin)
-                    }
-                )
-            }
+            MachinedTickSlider(
+                label = "HIGHLIGHTS",
+                value = highlights,
+                defaultValue = 0f,
+                range = -1f..1f,
+                valueText = String.format("%+d", (highlights * 100f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.HIGHLIGHTS, it) }
+            )
+            MachinedTickSlider(
+                label = "SHADOWS",
+                value = shadows,
+                defaultValue = 0f,
+                range = -1f..1f,
+                valueText = String.format("%+d", (shadows * 100f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.SHADOWS, it) }
+            )
+            MachinedTickSlider(
+                label = "CONTRAST",
+                value = contrast,
+                defaultValue = 0f,
+                range = -1f..1f,
+                valueText = String.format("%+d", (contrast * 100f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.CONTRAST, it) }
+            )
+            MachinedTickSlider(
+                label = "BLACKS / FADE",
+                value = fade,
+                defaultValue = 0f,
+                range = 0f..1f,
+                valueText = "${(fade * 100f).roundToInt()}%",
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.FADE, it) }
+            )
+            MachinedTickSlider(
+                label = "CLARITY / MICRO-CONTRAST",
+                value = clarity,
+                defaultValue = 0f,
+                range = -0.5f..1f,
+                valueText = String.format("%+d", (clarity * 100f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.CLARITY, it) }
+            )
+            MachinedTickSlider(
+                label = "VIBRANCE",
+                value = vibrance,
+                defaultValue = 0f,
+                range = -1f..1f,
+                valueText = String.format("%+d", (vibrance * 100f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateColorParam(CCParamKeys.VIBRANCE, it) }
+            )
+            MachinedTickSlider(
+                label = "SATURATION",
+                value = saturation,
+                defaultValue = 0f,
+                range = -1f..1f,
+                valueText = String.format("%+d", (saturation * 100f).roundToInt()),
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateColorParam(CCParamKeys.SATURATION, it) }
+            )
+            MachinedTickSlider(
+                label = "SHARPNESS",
+                value = sharpness,
+                defaultValue = 0f,
+                range = 0f..1f,
+                valueText = "${(sharpness * 100f).roundToInt()}%",
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.SHARPNESS, it) }
+            )
+            MachinedTickSlider(
+                label = "NOISE REDUCTION",
+                value = noiseReduction,
+                defaultValue = 0f,
+                range = 0f..1f,
+                valueText = "${(noiseReduction * 100f).roundToInt()}%",
+                hapticsEnabled = state.hapticsEnabled,
+                onValueChange = { updateToneParam(CCParamKeys.NOISE_REDUCTION, it) }
+            )
         }
+
+        Spacer(modifier = Modifier.height(6.dp))
     }
 }
 
@@ -234,6 +468,11 @@ private fun OpticsRulerSection(
     valueLabel: String,
     isAuto: Boolean,
     autoLabel: String,
+    hapticsEnabled: Boolean,
+    testTagPrefix: String,
+    secondaryActionLabel: String? = null,
+    secondaryActionActive: Boolean = false,
+    onSecondaryAction: (() -> Unit)? = null,
     onToggleAuto: () -> Unit,
     normalizedValue: Float,
     onResetDoubleTap: () -> Unit,
@@ -245,7 +484,7 @@ private fun OpticsRulerSection(
             .clip(RoundedCornerShape(3.dp))
             .background(PixiPitchBlack)
             .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -258,7 +497,6 @@ private fun OpticsRulerSection(
                     style = MaterialTheme.typography.labelSmall,
                     color = PixiSecondarySilver
                 )
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = valueLabel,
                     style = MaterialTheme.typography.titleSmall,
@@ -266,29 +504,57 @@ private fun OpticsRulerSection(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(if (isAuto) PixiPureWhite else PixiObsidianElevated)
-                    .border(1.dp, PixiBorderStrong, RoundedCornerShape(3.dp))
-                    .testTag("optics_auto_toggle")
-                    .clickable(onClick = onToggleAuto)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = autoLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isAuto) PixiPitchBlack else PixiPureWhite
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (secondaryActionLabel != null && onSecondaryAction != null) {
+                    Box(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (secondaryActionActive) PixiPureWhite else PixiObsidian)
+                            .border(
+                                1.dp,
+                                if (secondaryActionActive) PixiPureWhite else PixiBorderHairline,
+                                RoundedCornerShape(3.dp)
+                            )
+                            .testTag("${testTagPrefix}_secondary")
+                            .clickable(onClick = onSecondaryAction)
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = secondaryActionLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (secondaryActionActive) PixiPitchBlack else PixiPureWhite
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(if (isAuto) PixiPureWhite else PixiObsidianElevated)
+                        .border(1.dp, PixiBorderStrong, RoundedCornerShape(3.dp))
+                        .testTag("${testTagPrefix}_auto_toggle")
+                        .clickable(onClick = onToggleAuto)
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = autoLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isAuto) PixiPitchBlack else PixiPureWhite
+                    )
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         TactileRulerScrubber(
             normalizedValue = normalizedValue,
+            hapticsEnabled = hapticsEnabled,
+            testTag = "${testTagPrefix}_ruler",
             onResetDoubleTap = onResetDoubleTap,
             onNormalizedChange = onNormalizedChange
         )
@@ -298,27 +564,41 @@ private fun OpticsRulerSection(
 @Composable
 private fun TactileRulerScrubber(
     normalizedValue: Float,
+    hapticsEnabled: Boolean,
+    testTag: String,
     onResetDoubleTap: () -> Unit,
     onNormalizedChange: (Float) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     var internalNorm by remember(normalizedValue) { mutableFloatStateOf(normalizedValue.coerceIn(0f, 1f)) }
+    var lastHapticTick by remember { mutableFloatStateOf((normalizedValue * 40f).roundToInt().toFloat()) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(38.dp)
             .clip(RoundedCornerShape(3.dp))
             .background(PixiObsidianElevated)
             .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
-            .testTag("optics_ruler_scrubber")
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { onResetDoubleTap() })
+            .testTag(testTag)
+            .pointerInput(hapticsEnabled) {
+                detectTapGestures(onDoubleTap = {
+                    if (hapticsEnabled) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+                    onResetDoubleTap()
+                })
             }
-            .pointerInput(Unit) {
+            .pointerInput(hapticsEnabled) {
                 detectHorizontalDragGestures { change, dragAmount ->
                     change.consume()
                     val delta = -dragAmount / (size.width.coerceAtLeast(1) * 1.15f)
                     val next = (internalNorm + delta).coerceIn(0f, 1f)
+                    val tickIdx = (next * 40f).roundToInt().toFloat()
+                    if (hapticsEnabled && tickIdx != lastHapticTick) {
+                        lastHapticTick = tickIdx
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
                     internalNorm = next
                     onNormalizedChange(next)
                 }
@@ -328,7 +608,7 @@ private fun TactileRulerScrubber(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp)
+                .height(38.dp)
                 .padding(horizontal = 8.dp)
         ) {
             val totalTicks = 40
@@ -340,7 +620,7 @@ private fun TactileRulerScrubber(
                 val x = centerX + (i - totalTicks / 2f) * tickSpacing - scrollOffset
                 if (x < 0f || x > size.width) continue
                 val isMajor = i % 5 == 0
-                val tickH = if (isMajor) 24.dp.toPx() else 12.dp.toPx()
+                val tickH = if (isMajor) 18.dp.toPx() else 9.dp.toPx()
                 val distAlpha = (1f - (abs(x - centerX) / (size.width * 0.55f))).coerceIn(0.15f, 1f)
                 val color = if (isMajor) {
                     PixiPureWhite.copy(alpha = distAlpha)
@@ -349,8 +629,8 @@ private fun TactileRulerScrubber(
                 }
                 drawLine(
                     color = color,
-                    start = Offset(x, size.height - 6.dp.toPx() - tickH),
-                    end = Offset(x, size.height - 6.dp.toPx()),
+                    start = Offset(x, size.height - 5.dp.toPx() - tickH),
+                    end = Offset(x, size.height - 5.dp.toPx()),
                     strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
                 )
             }

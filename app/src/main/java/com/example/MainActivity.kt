@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 
 class MainActivity : ComponentActivity() {
 
-    private val _volumeShutterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    private val volumeShutterEvents = _volumeShutterEvents.asSharedFlow()
+    private val _volumeKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 2)
+    private val volumeKeyEvents = _volumeKeyEvents.asSharedFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
         )
         setContent {
             PixiZeroTheme {
-                CameraScreen(volumeShutterEvents = volumeShutterEvents)
+                CameraScreen(volumeKeyEvents = volumeKeyEvents)
             }
         }
     }
@@ -33,7 +33,8 @@ class MainActivity : ComponentActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (event?.repeatCount == 0) {
-                _volumeShutterEvents.tryEmit(Unit)
+                val direction = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
+                _volumeKeyEvents.tryEmit(direction)
             }
             return true
         }

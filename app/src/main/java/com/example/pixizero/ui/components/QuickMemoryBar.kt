@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,6 +38,7 @@ import com.example.R
 import com.example.pixizero.state.CameraState
 import com.example.ui.theme.PixiBorderHairline
 import com.example.ui.theme.PixiBorderStrong
+import com.example.ui.theme.PixiMutedDim
 import com.example.ui.theme.PixiObsidian
 import com.example.ui.theme.PixiObsidianElevated
 import com.example.ui.theme.PixiPitchBlack
@@ -55,6 +60,8 @@ fun QuickMemoryBar(
     onLoadSlot: (Int) -> Unit,
     onSaveSlot: (Int) -> Unit,
     onOpenPresets: () -> Unit,
+    onUndoCC: () -> Unit,
+    onToggleCleanView: () -> Unit,
     onToggleSplitWipe: () -> Unit,
     onCompareHoldChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
@@ -114,11 +121,15 @@ fun QuickMemoryBar(
         }
 
         // Center: Active Preset Quick-Jump Pill
-        val activePresetName = state.savedPresets
-            .firstOrNull { it.id == state.activePresetId }
-            ?.name
-            ?.replace(Regex("^\\d{2}\\.\\s*"), "")
-            ?.uppercase()
+        val activePresetName = when (state.activePresetId) {
+            null -> null
+            CameraState.NONE_PRESET_ID -> "RAW ORIGINAL"
+            else -> state.savedPresets
+                .firstOrNull { it.id == state.activePresetId }
+                ?.name
+                ?.replace(Regex("^\\d{2}\\.\\s*"), "")
+                ?.uppercase()
+        }
 
         Box(
             modifier = Modifier
@@ -146,11 +157,55 @@ fun QuickMemoryBar(
             )
         }
 
-        // Right: SPLIT Wipe Toggle + Hold-to-Compare RAW Button
+        // Right: UNDO + CLEAN VIEW + SPLIT Wipe Toggle + Hold-to-Compare RAW Button
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val undoCd = stringResource(R.string.cd_undo_cc)
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (state.canUndoCC) PixiObsidianElevated else PixiPitchBlack)
+                    .border(
+                        1.dp,
+                        if (state.canUndoCC) PixiBorderStrong else PixiBorderHairline,
+                        RoundedCornerShape(3.dp)
+                    )
+                    .testTag("quick_bar_undo_button")
+                    .semantics(mergeDescendants = true) { contentDescription = undoCd }
+                    .clickable(enabled = state.canUndoCC, onClick = onUndoCC),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Undo,
+                    contentDescription = null,
+                    tint = if (state.canUndoCC) PixiPureWhite else PixiMutedDim,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
+            val cleanCd = stringResource(R.string.cd_clean_view_toggle)
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(if (state.cleanViewfinderMode) PixiPureWhite else PixiObsidianElevated)
+                    .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
+                    .testTag("quick_bar_clean_view_button")
+                    .semantics(mergeDescendants = true) { contentDescription = cleanCd }
+                    .clickable(onClick = onToggleCleanView),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.VisibilityOff,
+                    contentDescription = null,
+                    tint = if (state.cleanViewfinderMode) PixiPitchBlack else PixiPureWhite,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .height(28.dp)
@@ -159,7 +214,7 @@ fun QuickMemoryBar(
                     .border(1.dp, PixiBorderHairline, RoundedCornerShape(3.dp))
                     .testTag("split_wipe_toggle_button")
                     .clickable(onClick = onToggleSplitWipe)
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -187,7 +242,7 @@ fun QuickMemoryBar(
                             }
                         )
                     }
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(

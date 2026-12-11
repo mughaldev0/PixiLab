@@ -34,12 +34,11 @@ import com.example.pixizero.state.DockTab
 import com.example.pixizero.state.LutItem
 import com.example.pixizero.state.PixiPreset
 import com.example.pixizero.state.PresetCategory
-import com.example.pixizero.state.RegisteredAiTool
+import com.example.pixizero.ui.panels.CapturePanel
 import com.example.pixizero.ui.panels.CcStackPanel
 import com.example.pixizero.ui.panels.LutVaultPanel
 import com.example.pixizero.ui.panels.OpticsPanel
 import com.example.pixizero.ui.panels.PresetsPanel
-import com.example.pixizero.ui.panels.SettingsPanel
 import com.example.ui.theme.PixiBorderHairline
 import com.example.ui.theme.PixiObsidian
 import com.example.ui.theme.PixiObsidianElevated
@@ -49,16 +48,16 @@ import com.example.ui.theme.PixiSecondarySilver
 
 /**
  * Zone 4: Collapsible Fixed-Height Modular Dock (Zero Layout Shift across all 5 tabs).
- * Houses 5 dedicated panels (`OPTICS` | `PRESETS` | `CC` | `LUTS` | `SYS`) inside a
- * locked-height anodized charcoal (`#121214`) enclosure, plus a machined collapse/reopen toggle
- * that folds the panel down to its tab strip so the live viewfinder expands full-bleed.
+ * Houses 5 dedicated workspace panels (`OPTICS` | `CC STACK` | `PRESETS` | `LUT VAULT` | `CAPTURE`)
+ * inside a locked-height anodized charcoal (`#121214`) enclosure, plus a machined collapse/reopen
+ * toggle that folds the panel down to its tab strip so the live viewfinder expands full-bleed.
  */
 @Composable
 fun ModularDock(
     state: CameraState,
     commandBus: CameraCommandBus,
-    registeredAiTools: List<RegisteredAiTool>,
     onSaveCustomPreset: (name: String, category: PresetCategory, lockWb: Boolean, lockEv: Boolean) -> Unit,
+    onBakePresetStack: (name: String, category: PresetCategory, lockWb: Boolean, lockEv: Boolean) -> Unit,
     onOverwritePreset: (PixiPreset) -> Unit,
     onDuplicateAndTweakPreset: (PixiPreset) -> Unit,
     onRenamePreset: (PixiPreset, String) -> Unit,
@@ -72,14 +71,13 @@ fun ModularDock(
     onScanQr: () -> Unit,
     onCatalogUrlChange: (String) -> Unit,
     onRefreshCatalog: () -> Unit,
+    onImportLocalCube: () -> Unit,
     onDownloadLut: (LutItem) -> Unit,
     onDeleteLut: (LutItem) -> Unit,
-    onSaveApiKey: (String) -> Unit,
-    onClearApiKey: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dockHeightModifier = if (state.isDockExpanded) {
-        Modifier.height(242.dp) // Strict fixed height when open — zero layout shift when switching tabs!
+        Modifier.height(276.dp) // Strict fixed height when open — zero layout shift when switching tabs!
     } else {
         Modifier
     }
@@ -103,6 +101,11 @@ fun ModularDock(
             DockTab.entries.forEach { tab ->
                 val isSelected = state.activeDockTab == tab
                 val isHighlighted = isSelected && state.isDockExpanded
+                val labelText = if (tab == DockTab.PRESETS && state.presetStack.size >= 2) {
+                    "PRESETS (${state.presetStack.size})"
+                } else {
+                    tab.label
+                }
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -123,7 +126,7 @@ fun ModularDock(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = tab.label,
+                        text = labelText,
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isHighlighted) PixiPitchBlack else PixiSecondarySilver,
                         maxLines = 1
@@ -179,19 +182,6 @@ fun ModularDock(
                         commandBus = commandBus,
                         modifier = Modifier.fillMaxSize()
                     )
-                    DockTab.PRESETS -> PresetsPanel(
-                        state = state,
-                        commandBus = commandBus,
-                        onSaveCustomPreset = onSaveCustomPreset,
-                        onOverwritePreset = onOverwritePreset,
-                        onDuplicateAndTweak = onDuplicateAndTweakPreset,
-                        onRenamePreset = onRenamePreset,
-                        onSharePresetQr = onShareSpecificPresetQr,
-                        onSharePresetJsonFile = onSharePresetJsonFile,
-                        onImportPresetPack = onImportPresetExternal,
-                        onDeletePreset = onDeletePreset,
-                        modifier = Modifier.fillMaxSize()
-                    )
                     DockTab.CC_STACK -> CcStackPanel(
                         state = state,
                         commandBus = commandBus,
@@ -203,21 +193,33 @@ fun ModularDock(
                         onScanQr = onScanQr,
                         modifier = Modifier.fillMaxSize()
                     )
+                    DockTab.PRESETS -> PresetsPanel(
+                        state = state,
+                        commandBus = commandBus,
+                        onSaveCustomPreset = onSaveCustomPreset,
+                        onBakePresetStack = onBakePresetStack,
+                        onOverwritePreset = onOverwritePreset,
+                        onDuplicateAndTweak = onDuplicateAndTweakPreset,
+                        onRenamePreset = onRenamePreset,
+                        onSharePresetQr = onShareSpecificPresetQr,
+                        onSharePresetJsonFile = onSharePresetJsonFile,
+                        onImportPresetPack = onImportPresetExternal,
+                        onDeletePreset = onDeletePreset,
+                        modifier = Modifier.fillMaxSize()
+                    )
                     DockTab.LUT_VAULT -> LutVaultPanel(
                         state = state,
                         commandBus = commandBus,
                         onCatalogUrlChange = onCatalogUrlChange,
                         onRefreshCatalog = onRefreshCatalog,
+                        onImportLocalCube = onImportLocalCube,
                         onDownloadLut = onDownloadLut,
                         onDeleteLut = onDeleteLut,
                         modifier = Modifier.fillMaxSize()
                     )
-                    DockTab.SETTINGS -> SettingsPanel(
+                    DockTab.CAPTURE -> CapturePanel(
                         state = state,
                         commandBus = commandBus,
-                        registeredAiTools = registeredAiTools,
-                        onSaveApiKey = onSaveApiKey,
-                        onClearApiKey = onClearApiKey,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
